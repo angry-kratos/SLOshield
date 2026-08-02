@@ -1,0 +1,82 @@
+# Invariant-to-test contract
+
+This document defines what must remain true. Test names are planned acceptance
+tests unless their files already exist; they are not claims of current coverage.
+
+## Safety invariants
+
+| ID | Invariant | Owner / atomicity boundary | Threatening interleaving or failure | Required proof |
+|---|---|---|---|---|
+| INV-01 | `queued_requests <= queue_capacity` at all times | Admission controller condition/lock | Concurrent enqueue at the final slot | `test_queue_never_exceeds_capacity` |
+| INV-02 | `active_requests <= max_concurrency` at all times | Single dispatcher and lease accounting | Several completions and grants racing | `test_active_requests_never_exceed_limit` |
+| INV-03 | After all work completes, cancels, or expires: `queued == 0` and `active == 0` | Work-item transitions and idempotent leases | Cancellation racing with dispatch or timeout | `test_cancellation_dispatch_race_leaks_no_capacity` and repeated stress run |
+| INV-04 | Work item transitions once from `QUEUED` to `GRANTED`, `CANCELLED`, or `EXPIRED` | Admission controller condition/lock | Deadline and cancellation racing with grant | `test_work_item_has_single_terminal_queue_outcome` |
+| INV-05 | A granted lease returns one capacity unit exactly once | Admission lease | Normal cleanup and cancellation both release | `test_double_lease_release_is_idempotent` |
+| INV-06 | A request is quota-approved only when provider and tenant RPM/TPM layers all approve | One quota-manager lock, decide then commit | First bucket consumed before a later bucket rejects | `test_failed_hierarchical_admission_consumes_nothing` |
+| INV-07 | One tenant's allowance cannot bypass provider-wide limits | Provider buckets shared across tenant policies | Several tenants concurrently consume quota | `test_provider_quota_is_shared_across_tenants` |
+| INV-08 | `settled_amount + active_reserved_amount <= budget_limit` inside the alpha ledger | SQLite transaction using integer money | Concurrent reservation attempts | `test_concurrent_reservations_cannot_overspend` |
+| INV-09 | Same idempotency key and fingerprint returns the original reservation; a different fingerprint conflicts | Unique SQLite identity plus transaction | Concurrent retries or key reuse | `test_reservation_is_idempotent` and `test_changed_fingerprint_conflicts` |
+| INV-10 | Repeated settlement never charges twice | Durable terminal transition | Retry after lost response | `test_repeated_settlement_charges_once` |
+| INV-11 | Cancellation before billable dispatch releases monetary reservation | Request lifecycle plus ledger transition | Cancellation during queue/grant/dispatch transition | `test_undispatched_cancellation_releases_reservation` |
+| INV-12 | Actual cost above reservation is stored as actual and state becomes `OVERRUN` | Ledger settlement transaction | Estimate below actual usage | `test_overrun_records_actual_cost_and_audit_state` |
+| INV-13 | Every opened upstream response/stream closes on completion, failure, timeout, or cancellation | Handler/stream iterator `finally` block | Client disconnect or partial upstream failure | `test_client_cancellation_closes_upstream` |
+| INV-14 | Supported non-streaming input reaches the configured provider once and its response returns through the gateway | HTTP integration boundary | Handler accidentally returns a stub or dispatches twice | Existing `test_non_streaming_request_reaches_fake_provider_and_returns_response` |
+| INV-15 | Unsupported or unbounded request shapes are rejected before reservation/dispatch | Request normalization | Multimodal/tools/unknown pricing bypass estimator | `test_unsupported_shape_is_not_dispatched` |
+| INV-16 | SQLite connection has exactly one concurrency owner | Dedicated worker or shielded serialized executor | Coroutine cancellation while thread continues | `test_cancelled_database_operation_does_not_overlap_connection_use` |
+
+## Liveness properties
+
+Subject to quota, capacity, deadlines, and shutdown:
+
+- A granted request eventually completes, fails, times out, or observes
+  cancellation and releases transient resources.
+- A queued request eventually becomes granted, cancelled, or expired.
+- The dispatcher does not leave eligible FIFO work waiting while capacity is
+  available.
+- Shutdown rejects new work and terminates every owned task according to the
+  documented drain policy.
+
+These are bounded by explicit deadlines; the alpha does not promise that every
+request is eventually admitted.
+
+## Guarantee boundaries
+
+### Process-local guarantees
+
+- Queue ordering and bound.
+- Active-concurrency accounting.
+- Provider-wide and tenant token-bucket state.
+- Dispatcher ownership and graceful draining.
+
+These require exactly one Uvicorn worker.
+
+### Restart-durable guarantees
+
+- Budget limits, reservations, dispatch markers, terminal ledger records, and
+  request fingerprints.
+- Idempotent monetary transitions after restart.
+- Auditable actual-cost overruns.
+
+### Explicitly not guaranteed
+
+- Globally correct quotas or scheduling across workers or replicas.
+- Exactly-once upstream execution or provider billing.
+- Durable replay of a previously returned provider response.
+- Reconciliation with the provider's final invoice.
+- Fairness beyond bounded FIFO ordering.
+
+## Flagship Day 3 proof
+
+Given a 10,000 micro-dollar budget, a 3,000 micro-dollar reservation size, and
+100 simultaneous distinct attempts:
+
+```text
+successful new reservations = 3
+rejected new reservations = 97
+active reserved = 9,000 micro-dollars
+settled = 0
+internal overshoot = 0
+```
+
+Subsequent idempotent settlements and releases must preserve INV-08.
+
