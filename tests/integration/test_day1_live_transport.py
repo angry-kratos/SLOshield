@@ -158,3 +158,25 @@ async def test_live_client_disconnect_closes_upstream_stream(
 
     assert live_provider_state.streams_opened == 1
     assert live_provider_state.streams_closed == 1
+
+
+async def test_live_partial_upstream_failure_terminates_stream_and_process_survives(
+    gateway_url: str,
+    live_provider_state: FakeProviderState,
+) -> None:
+    live_provider_state.scenario = FakeScenario.model_validate(
+        {"_test_chunks": 4, "_test_fail_after_chunks": 2}
+    )
+    async with httpx.AsyncClient(timeout=2.0) as client:
+        with pytest.raises(httpx.RemoteProtocolError):
+            await client.post(
+                f"{gateway_url}/v1/chat/completions",
+                json=request_body(stream=True),
+            )
+        health = await client.get(f"{gateway_url}/healthz")
+
+    async with asyncio.timeout(2):
+        await live_provider_state.stream_closed.wait()
+
+    assert live_provider_state.streams_closed == 1
+    assert health.status_code == 200

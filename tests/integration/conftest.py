@@ -19,7 +19,7 @@ async def run_server(app: FastAPI, port: int) -> AsyncIterator[str]:
         app,
         host="127.0.0.1",
         port=port,
-        log_level="error",
+        log_level="critical",
         lifespan="on",
         access_log=False,
     )
