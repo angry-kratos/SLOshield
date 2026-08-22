@@ -1,7 +1,8 @@
 # Invariant-to-test contract
 
-This document defines what must remain true. Test names are planned acceptance
-tests unless their files already exist; they are not claims of current coverage.
+This document defines what must remain true. Day 1 and Day 2 transport,
+admission, and quota rows have executable coverage. Ledger rows remain Day 3
+acceptance requirements and are not current claims.
 
 ## Safety invariants
 
@@ -79,4 +80,3 @@ internal overshoot = 0
 ```
 
 Subsequent idempotent settlements and releases must preserve INV-08.
-

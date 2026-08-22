@@ -58,18 +58,20 @@ client
   -> validate and normalize bounded request
   -> estimate input tokens, maximum output, and monetary cost
   -> atomically check provider-wide and tenant quotas
-  -> reserve internal monetary budget
+  -> [Day 3] reserve internal monetary budget
   -> enqueue bounded work item
   -> receive active-capacity lease
-  -> mark budget reservation DISPATCHED
+  -> [Day 3] mark budget reservation DISPATCHED
   -> execute selected backend adapter
   -> capture response and actual usage
-  -> settle, or record conservative ambiguity/overrun
+  -> [Day 3] settle, or record conservative ambiguity/overrun
   -> release lease and transient resources
   -> return JSON or finish SSE stream
 ```
 
-The precise billable dispatch boundary will be fixed with the Day 3 ledger. It
+The Day 2 implementation currently composes quota, queue, lease, and backend;
+quota consumption represents an attempted request and is not refunded after a
+later queue rejection or cancellation. The precise billable dispatch boundary will be fixed with the Day 3 ledger. It
 must occur before the upstream action that may create provider cost and after
 the request has been granted capacity. Cancellation before that boundary
 releases the monetary reservation; cancellation after it cannot assume no cost.
@@ -112,4 +114,3 @@ workers, durable response replay, or exactly-once provider billing.
 - Redis or PostgreSQL: distributed coordination is outside the four-day proof.
 - A semaphore alone: it limits active calls but provides neither a bounded
   waiting queue nor explicit FIFO/deadline/cancellation state.
-

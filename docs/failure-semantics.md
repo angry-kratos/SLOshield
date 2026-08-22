@@ -1,8 +1,9 @@
 # Failure semantics contract
 
-Internal code will use typed failures. The HTTP layer will map them deliberately
-and will not turn every failure into status 500. Exact response schemas will be
-fixed with the Day 1 domain-types chapter.
+Internal code uses typed failures, and the HTTP layer maps them deliberately
+instead of turning every failure into status 500. Day 1 and Day 2 transport,
+quota, queue, timeout, and cancellation paths have executable coverage. Budget
+rows remain Day 3 requirements.
 
 | Failure | Planned status / behavior | Retryable | Required cleanup |
 |---|---:|---|---|

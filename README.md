@@ -7,10 +7,19 @@ reserved internal budgets.
 
 ## Status
 
-SLOShield is being built chapter by chapter toward `v0.1.0-alpha`. The current
-repository contains design contracts and an intentionally failing transport
-acceptance test. Capabilities listed below are release requirements, not claims
-that they are already implemented.
+SLOShield is being built chapter by chapter toward `v0.1.0-alpha`. Day 1
+transport correctness and Day 2 bounded admission plus hierarchical quotas are
+implemented and covered by unit, real HTTP integration, and concurrency tests.
+The SQLite budget ledger, real backend/pricing work, observability, packaging,
+and release evidence remain Day 3 and Day 4 work.
+
+Current proven request path:
+
+```text
+client -> bounded normalization -> atomic provider/tenant quota decision
+       -> bounded FIFO queue -> active lease -> backend -> JSON/SSE response
+       -> cancellation-safe upstream and lease cleanup
+```
 
 ## Alpha thesis
 
@@ -80,6 +89,17 @@ The alpha may be tagged only after:
 - All three experiments are reproducible and their saved results support the
   README's claims.
 - Known limitations are explicit and no real secret is committed.
+
+## Current test and experiment commands
+
+```powershell
+.\.venv\Scripts\python.exe -m pytest -q tests/unit tests/integration tests/concurrency
+.\.venv\Scripts\python.exe experiments/day2_overload/run.py
+```
+
+The saved Day 2 saturation result is in
+`experiments/day2_overload/results.md`. It is a scheduler simulation, not a
+real-model benchmark.
 
 ## Trust boundary
 
