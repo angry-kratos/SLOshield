@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import asyncio
+import logging
 from collections.abc import Callable
 from collections import deque
 from contextlib import suppress
@@ -11,6 +12,7 @@ from sloshield.errors import AdmissionClosed, QueueDeadlineExceeded, QueueFull
 
 
 type AdmissionObserver = Callable[[int, int], None]
+type EnqueueObserver = Callable[[str, str], None]
 
 
 class AdmissionController:
@@ -21,6 +23,7 @@ class AdmissionController:
         max_concurrency: int,
         max_queue_size: int,
         observer: AdmissionObserver | None = None,
+        enqueue_observer: EnqueueObserver | None = None,
     ) -> None:
         if max_concurrency <= 0 or max_queue_size <= 0:
             raise ValueError("admission bounds must be positive")
@@ -32,6 +35,7 @@ class AdmissionController:
         self._dispatcher: asyncio.Task[None] | None = None
         self._closed = False
         self._observer = observer
+        self._enqueue_observer = enqueue_observer
 
     @property
     def queued(self) -> int:
@@ -80,6 +84,7 @@ class AdmissionController:
                 raise QueueFull()
             self._queue.append(item)
             self._observe_state()
+            self._observe_enqueue(item)
             self._condition.notify_all()
 
         try:
@@ -184,3 +189,13 @@ class AdmissionController:
     def _observe_state(self) -> None:
         if self._observer is not None:
             self._observer(self.queued, self.active)
+
+    def _observe_enqueue(self, item: WorkItem) -> None:
+        if self._enqueue_observer is None:
+            return
+        try:
+            self._enqueue_observer(item.tenant_id, item.request_id)
+        except Exception:
+            logging.getLogger(__name__).exception(
+                "admission enqueue observer failed"
+            )

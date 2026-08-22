@@ -102,6 +102,8 @@ async def test_http_queue_full_is_immediate_and_never_dispatches() -> None:
             assert rejected.status_code == 503
             assert rejected.json()["error"]["code"] == "queue_full"
             assert len(backend.calls) == 1
+            metrics = await client.get("/metrics")
+            assert "sloshield_requests_queued_total 2.0" in metrics.text
 
             backend.release.set()
             completed = await asyncio.gather(first, second)

@@ -125,13 +125,6 @@ class GatewayLifecycle:
             request.queue_deadline - asyncio.get_running_loop().time(),
         )
         queue_started = loop.time()
-        self._metrics.requests_queued.inc()
-        self._logger.event(
-            "queued",
-            request_id=request.request_id,
-            tenant_id=request.tenant_id,
-            backend=request.backend_name,
-        )
         try:
             lease = await self._admission.acquire(
                 tenant_id=request.tenant_id,

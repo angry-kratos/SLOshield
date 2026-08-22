@@ -78,6 +78,16 @@ def create_app(
         ledger: BudgetLedger | None = None
         try:
             backend = resolved_backend_factory(http_client, resolved_settings)
+
+            def observe_enqueue(tenant_id: str, request_id: str) -> None:
+                metrics.requests_queued.inc()
+                lifecycle_logger.event(
+                    "queued",
+                    request_id=request_id,
+                    tenant_id=tenant_id,
+                    backend=resolved_settings.provider.name,
+                )
+
             admission = AdmissionController(
                 resolved_settings.max_concurrency,
                 resolved_settings.max_queue_size,
@@ -85,6 +95,7 @@ def create_app(
                     queued=queued,
                     active=active,
                 ),
+                enqueue_observer=observe_enqueue,
             )
             quotas = QuotaManager(
                 provider_policy=QuotaPolicy(
