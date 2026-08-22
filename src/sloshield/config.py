@@ -48,6 +48,7 @@ class Settings(BaseSettings):
     max_concurrency: int = Field(default=4, gt=0)
     max_queue_size: int = Field(default=64, gt=0)
     max_queue_wait_seconds: float = Field(default=10.0, gt=0)
+    max_request_body_bytes: int = Field(default=1_048_576, gt=0)
     database_path: Path = Path("./sloshield.db")
     admin_token: SecretStr = SecretStr("dev-admin-token")
     provider: ProviderConfig = Field(default_factory=ProviderConfig)
@@ -61,4 +62,3 @@ class Settings(BaseSettings):
         ):
             raise ValueError("replace the default admin token in production")
         return self
-

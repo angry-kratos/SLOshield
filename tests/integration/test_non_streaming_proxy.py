@@ -1,9 +1,11 @@
 from collections.abc import Mapping
 
 import httpx
+import pytest
 
 
-def test_non_streaming_request_reaches_fake_provider_and_returns_response(
+@pytest.mark.asyncio
+async def test_non_streaming_request_reaches_fake_provider_and_returns_response(
     gateway_url: str,
     fake_provider_requests: list[Mapping[str, object]],
 ) -> None:
@@ -14,11 +16,11 @@ def test_non_streaming_request_reaches_fake_provider_and_returns_response(
         "stream": False,
     }
 
-    response = httpx.post(
-        f"{gateway_url}/v1/chat/completions",
-        json=request_body,
-        timeout=2.0,
-    )
+    async with httpx.AsyncClient(timeout=2.0) as client:
+        response = await client.post(
+            f"{gateway_url}/v1/chat/completions",
+            json=request_body,
+        )
 
     assert response.status_code == 200
     assert response.json() == {
@@ -32,5 +34,10 @@ def test_non_streaming_request_reaches_fake_provider_and_returns_response(
                 "finish_reason": "stop",
             }
         ],
+        "usage": {
+            "prompt_tokens": 20,
+            "completion_tokens": 12,
+            "total_tokens": 32,
+        },
     }
     assert fake_provider_requests == [request_body]
