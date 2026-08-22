@@ -10,6 +10,8 @@ from sloshield.lifecycle import GatewayLifecycle
 from sloshield.ledger.service import BudgetLedger
 from sloshield.pricing.catalogue import PricingCatalogue
 from sloshield.quotas.manager import QuotaManager
+from sloshield.observability.logging import LifecycleLogger
+from sloshield.observability.metrics import GatewayMetrics
 
 
 @dataclass(slots=True)
@@ -24,6 +26,8 @@ class AppServices:
     lifecycle: GatewayLifecycle
     ledger: BudgetLedger
     pricing: PricingCatalogue
+    metrics: GatewayMetrics
+    lifecycle_logger: LifecycleLogger
     ready: bool = False
 
 

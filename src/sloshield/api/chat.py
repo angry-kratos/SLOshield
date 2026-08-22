@@ -195,11 +195,26 @@ async def chat_completions(
         name="x-request-id",
     )
     request.state.request_id = request_id
+    tenant_id = _bounded_header(
+        request.headers.get("x-tenant-id"),
+        default="default",
+        name="x-tenant-id",
+    )
+    request.state.tenant_id = tenant_id
+    request.state.lifecycle_started = False
+    services.metrics.requests_received.inc()
+    services.lifecycle_logger.event(
+        "request_received",
+        request_id=request_id,
+        tenant_id=tenant_id,
+        backend=services.settings.provider.name,
+    )
     body = await _read_json_object(
         request,
         services.settings.max_request_body_bytes,
     )
     normalized = _normalize_request(body, request, services, request_id)
+    request.state.lifecycle_started = True
     upstream = await services.lifecycle.send(normalized)
     await _raise_for_upstream_error(upstream)
 

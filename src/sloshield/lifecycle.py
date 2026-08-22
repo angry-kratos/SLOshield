@@ -1,16 +1,19 @@
 from __future__ import annotations
 
 import asyncio
+import logging
 from collections.abc import Callable
 
 from sloshield.admission.controller import AdmissionController
 from sloshield.backends.base import Backend, UpstreamResponse
-from sloshield.errors import DuplicateRequest
-from sloshield.ledger.models import ReservationStatus
+from sloshield.errors import DuplicateRequest, SLOShieldError
+from sloshield.ledger.models import Reservation, ReservationStatus
 from sloshield.ledger.service import BudgetLedger
 from sloshield.models import NormalizedRequest, Usage
 from sloshield.quotas.manager import QuotaManager
 from sloshield.usage import UsageCapturingStream, usage_from_json
+from sloshield.observability.logging import LifecycleLogger
+from sloshield.observability.metrics import GatewayMetrics
 
 type ActualCost = Callable[[str, Usage], int]
 
@@ -25,17 +28,70 @@ class GatewayLifecycle:
         backend: Backend,
         ledger: BudgetLedger,
         actual_cost: ActualCost,
+        *,
+        metrics: GatewayMetrics | None = None,
+        logger: LifecycleLogger | None = None,
     ) -> None:
         self._admission = admission
         self._quotas = quotas
         self._backend = backend
         self._ledger = ledger
         self._actual_cost = actual_cost
+        self._metrics = metrics or GatewayMetrics()
+        self._logger = logger or LifecycleLogger()
 
     async def send(self, request: NormalizedRequest) -> UpstreamResponse:
+        try:
+            return await self._send(request)
+        except asyncio.CancelledError:
+            self._metrics.client_cancellations.inc()
+            self._metrics.requests_completed.labels(outcome="cancelled").inc()
+            self._logger.event(
+                "request_cancelled",
+                request_id=request.request_id,
+                tenant_id=request.tenant_id,
+                backend=request.backend_name,
+            )
+            raise
+        except SLOShieldError as error:
+            self._metrics.requests_rejected.labels(reason=error.code.value).inc()
+            self._metrics.requests_completed.labels(outcome="rejected").inc()
+            self._logger.event(
+                "request_failed",
+                request_id=request.request_id,
+                tenant_id=request.tenant_id,
+                backend=request.backend_name,
+                reason=error.code.value,
+                status_code=error.status_code,
+                level=logging.WARNING,
+            )
+            raise
+        except BaseException:
+            self._metrics.requests_completed.labels(outcome="error").inc()
+            self._logger.event(
+                "request_failed",
+                request_id=request.request_id,
+                tenant_id=request.tenant_id,
+                backend=request.backend_name,
+                reason="internal_error",
+                level=logging.ERROR,
+            )
+            raise
+
+    async def _send(self, request: NormalizedRequest) -> UpstreamResponse:
+        loop = asyncio.get_running_loop()
+        self._metrics.estimated_cost_microusd.inc(
+            request.estimated_cost_microusd
+        )
         await self._quotas.consume(
             request.tenant_id,
             request.estimated_total_tokens,
+        )
+        self._logger.event(
+            "quota_checked",
+            request_id=request.request_id,
+            tenant_id=request.tenant_id,
+            backend=request.backend_name,
         )
         try:
             reservation = await self._ledger.reserve(
@@ -53,10 +109,28 @@ class GatewayLifecycle:
             raise
         if not reservation.created:
             raise DuplicateRequest()
+        self._metrics.reserved_budget_microusd.inc(
+            reservation.reserved_microusd
+        )
+        self._logger.event(
+            "budget_reserved",
+            request_id=request.request_id,
+            tenant_id=request.tenant_id,
+            backend=request.backend_name,
+            amount_microusd=reservation.reserved_microusd,
+        )
 
         timeout_seconds = max(
             0.0,
             request.queue_deadline - asyncio.get_running_loop().time(),
+        )
+        queue_started = loop.time()
+        self._metrics.requests_queued.inc()
+        self._logger.event(
+            "queued",
+            request_id=request.request_id,
+            tenant_id=request.tenant_id,
+            backend=request.backend_name,
         )
         try:
             lease = await self._admission.acquire(
@@ -65,8 +139,21 @@ class GatewayLifecycle:
                 timeout_seconds=timeout_seconds,
             )
         except BaseException:
-            await self._ledger.release(request.idempotency_key)
+            released = await self._ledger.release(request.idempotency_key)
+            self._metrics.reserved_budget_microusd.dec(
+                released.reserved_microusd
+            )
             raise
+        queue_wait = loop.time() - queue_started
+        self._metrics.queue_wait_seconds.observe(queue_wait)
+        self._metrics.requests_admitted.inc()
+        self._logger.event(
+            "admitted",
+            request_id=request.request_id,
+            tenant_id=request.tenant_id,
+            backend=request.backend_name,
+            duration_seconds=queue_wait,
+        )
 
         try:
             await self._ledger.mark_dispatched(request.idempotency_key)
@@ -78,10 +165,23 @@ class GatewayLifecycle:
             raise
 
         try:
+            self._logger.event(
+                "provider_dispatched",
+                request_id=request.request_id,
+                tenant_id=request.tenant_id,
+                backend=request.backend_name,
+            )
+            upstream_started = loop.time()
             upstream = await self._backend.send(request)
+            self._metrics.upstream_duration_seconds.observe(
+                loop.time() - upstream_started
+            )
         except BaseException:
             try:
-                await self._ledger.settle_conservatively(request.idempotency_key)
+                settled_reservation = await self._ledger.settle_conservatively(
+                    request.idempotency_key
+                )
+                self._record_settlement(request, settled_reservation, None)
             finally:
                 await lease.release()
             raise
@@ -89,13 +189,24 @@ class GatewayLifecycle:
         if not upstream.streaming:
             try:
                 usage = usage_from_json(upstream.body or b"")
-                await self._settle(
+                settled_reservation = await self._settle(
                     request.idempotency_key,
                     request.model_name,
                     usage,
                 )
+                self._record_settlement(request, settled_reservation, usage)
             finally:
                 await lease.release()
+            self._record_provider_status(upstream.status_code)
+            outcome = "success" if upstream.status_code < 400 else "provider_error"
+            self._metrics.requests_completed.labels(outcome=outcome).inc()
+            self._logger.event(
+                "request_completed",
+                request_id=request.request_id,
+                tenant_id=request.tenant_id,
+                backend=request.backend_name,
+                status_code=upstream.status_code,
+            )
             return upstream
 
         if upstream.chunks is None:
@@ -105,25 +216,65 @@ class GatewayLifecycle:
         capture = UsageCapturingStream(upstream.chunks)
         settlement_lock = asyncio.Lock()
         settled = False
+        stream_started = loop.time()
+        first_chunk_seen = False
+        stream_completed = False
 
         async def settle_once() -> None:
             nonlocal settled
             async with settlement_lock:
                 if settled:
                     return
-                await self._settle(
+                reservation = await self._settle(
                     request.idempotency_key,
                     request.model_name,
                     capture.usage,
                 )
+                self._record_settlement(request, reservation, capture.usage)
                 settled = True
 
         async def governed_chunks():
+            nonlocal first_chunk_seen, stream_completed
             try:
                 async for chunk in capture:
+                    if not first_chunk_seen:
+                        first_chunk_seen = True
+                        first_token = loop.time() - stream_started
+                        self._metrics.time_to_first_token_seconds.observe(first_token)
+                        self._logger.event(
+                            "first_token",
+                            request_id=request.request_id,
+                            tenant_id=request.tenant_id,
+                            backend=request.backend_name,
+                            duration_seconds=first_token,
+                        )
                     yield chunk
+                stream_completed = True
             finally:
                 await settle_once()
+                duration = loop.time() - stream_started
+                self._metrics.stream_duration_seconds.observe(duration)
+                if stream_completed:
+                    self._record_provider_status(upstream.status_code)
+                    outcome = (
+                        "success" if upstream.status_code < 400 else "provider_error"
+                    )
+                    self._metrics.requests_completed.labels(outcome=outcome).inc()
+                    self._logger.event(
+                        "stream_completed",
+                        request_id=request.request_id,
+                        tenant_id=request.tenant_id,
+                        backend=request.backend_name,
+                        status_code=upstream.status_code,
+                        duration_seconds=duration,
+                    )
+                    self._logger.event(
+                        "request_completed",
+                        request_id=request.request_id,
+                        tenant_id=request.tenant_id,
+                        backend=request.backend_name,
+                        status_code=upstream.status_code,
+                    )
 
         async def close_owned_resources() -> None:
             try:
@@ -146,14 +297,51 @@ class GatewayLifecycle:
         idempotency_key: str,
         model_name: str,
         usage: Usage | None,
-    ) -> None:
+    ) -> Reservation:
         if usage is None:
-            await self._ledger.settle_conservatively(idempotency_key)
-            return
-        await self._ledger.settle(
+            return await self._ledger.settle_conservatively(idempotency_key)
+        return await self._ledger.settle(
             idempotency_key,
             self._actual_cost(model_name, usage),
         )
+
+    def _record_settlement(
+        self,
+        request: NormalizedRequest,
+        reservation: Reservation,
+        usage: Usage | None,
+    ) -> None:
+        actual = reservation.actual_microusd or 0
+        self._metrics.reserved_budget_microusd.dec(
+            reservation.reserved_microusd
+        )
+        self._metrics.settled_budget_microusd.inc(actual)
+        self._metrics.actual_cost_microusd.inc(actual)
+        if usage is not None:
+            self._metrics.input_tokens.inc(usage.input_tokens)
+            self._metrics.output_tokens.inc(usage.output_tokens)
+        if reservation.status is ReservationStatus.OVERRUN:
+            self._metrics.reservation_overruns.inc()
+        self._logger.event(
+            "budget_settled",
+            request_id=request.request_id,
+            tenant_id=request.tenant_id,
+            backend=request.backend_name,
+            amount_microusd=actual,
+            input_tokens=usage.input_tokens if usage is not None else None,
+            output_tokens=usage.output_tokens if usage is not None else None,
+            level=(
+                logging.ERROR
+                if reservation.status is ReservationStatus.OVERRUN
+                else logging.INFO
+            ),
+        )
+
+    def _record_provider_status(self, status_code: int) -> None:
+        if status_code == 429:
+            self._metrics.provider_429.inc()
+        elif status_code >= 500:
+            self._metrics.provider_5xx.inc()
 
     async def _resolve_failed_dispatch(self, idempotency_key: str) -> None:
         reservation = await self._ledger.get(idempotency_key)
