@@ -1,0 +1,14 @@
+.git
+.github
+.venv
+.env
+**/__pycache__
+**/*.pyc
+.pytest_cache
+*.db
+*.db-shm
+*.db-wal
+SLOShield_Python_4_Day_Build_Book.pdf
+tests
+docs
+experiments
