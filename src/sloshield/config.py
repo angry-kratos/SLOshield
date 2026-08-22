@@ -15,6 +15,8 @@ class ProviderConfig(BaseModel):
     base_url: HttpUrl = HttpUrl("http://127.0.0.1:9001")
     api_key: SecretStr | None = None
     timeout_seconds: float = Field(default=90.0, gt=0)
+    requests_per_minute: int = Field(default=600, gt=0)
+    tokens_per_minute: int = Field(default=1_000_000, gt=0)
     input_microusd_per_million_tokens: int = Field(default=0, ge=0)
     output_microusd_per_million_tokens: int = Field(default=0, ge=0)
 
@@ -48,11 +50,14 @@ class Settings(BaseSettings):
     max_concurrency: int = Field(default=4, gt=0)
     max_queue_size: int = Field(default=64, gt=0)
     max_queue_wait_seconds: float = Field(default=10.0, gt=0)
+    shutdown_grace_seconds: float = Field(default=10.0, gt=0)
     max_request_body_bytes: int = Field(default=1_048_576, gt=0)
     database_path: Path = Path("./sloshield.db")
     admin_token: SecretStr = SecretStr("dev-admin-token")
     provider: ProviderConfig = Field(default_factory=ProviderConfig)
-    default_tenant_policy: TenantPolicy = Field(default_factory=TenantPolicy)
+    tenant_policies: dict[str, TenantPolicy] = Field(
+        default_factory=lambda: {"default": TenantPolicy()}
+    )
 
     @model_validator(mode="after")
     def require_non_default_production_admin_token(self) -> Self:
@@ -61,4 +66,8 @@ class Settings(BaseSettings):
             and self.admin_token.get_secret_value() == "dev-admin-token"
         ):
             raise ValueError("replace the default admin token in production")
+        if any(not tenant_id.strip() for tenant_id in self.tenant_policies):
+            raise ValueError("tenant policy identifiers must not be blank")
+        if not self.tenant_policies:
+            raise ValueError("at least one tenant policy is required")
         return self

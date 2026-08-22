@@ -3,7 +3,7 @@ from pathlib import Path
 import pytest
 from pydantic import ValidationError
 
-from sloshield.config import ProviderConfig, Settings
+from sloshield.config import ProviderConfig, Settings, TenantPolicy
 
 
 def test_zero_concurrency_is_rejected() -> None:
@@ -49,3 +49,17 @@ def test_invalid_nested_provider_timeout_is_rejected(
 
     with pytest.raises(ValidationError):
         Settings(_env_file=None)
+
+
+def test_static_tenant_policy_mapping_is_validated() -> None:
+    settings = Settings(
+        tenant_policies={
+            "tenant-a": TenantPolicy(
+                requests_per_minute=12,
+                tokens_per_minute=345,
+            )
+        }
+    )
+
+    assert settings.tenant_policies["tenant-a"].requests_per_minute == 12
+    assert settings.tenant_policies["tenant-a"].tokens_per_minute == 345
