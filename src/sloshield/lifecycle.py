@@ -215,10 +215,11 @@ class GatewayLifecycle:
 
         capture = UsageCapturingStream(upstream.chunks)
         settlement_lock = asyncio.Lock()
+        terminal_lock = asyncio.Lock()
         settled = False
+        terminal_recorded = False
         stream_started = loop.time()
         first_chunk_seen = False
-        stream_completed = False
 
         async def settle_once() -> None:
             nonlocal settled
@@ -233,8 +234,61 @@ class GatewayLifecycle:
                 self._record_settlement(request, reservation, capture.usage)
                 settled = True
 
+        async def record_terminal(
+            outcome: str,
+            duration: float,
+            reason: str | None = None,
+        ) -> None:
+            nonlocal terminal_recorded
+            async with terminal_lock:
+                if terminal_recorded:
+                    return
+                terminal_recorded = True
+                self._metrics.requests_completed.labels(outcome=outcome).inc()
+                if outcome == "cancelled":
+                    self._metrics.client_cancellations.inc()
+                    self._logger.event(
+                        "request_cancelled",
+                        request_id=request.request_id,
+                        tenant_id=request.tenant_id,
+                        backend=request.backend_name,
+                        duration_seconds=duration,
+                    )
+                    return
+                if outcome == "stream_error":
+                    self._logger.event(
+                        "request_failed",
+                        request_id=request.request_id,
+                        tenant_id=request.tenant_id,
+                        backend=request.backend_name,
+                        reason=reason or "partial_stream_failure",
+                        duration_seconds=duration,
+                        level=logging.ERROR,
+                    )
+                    return
+                self._record_provider_status(upstream.status_code)
+                self._logger.event(
+                    "stream_completed",
+                    request_id=request.request_id,
+                    tenant_id=request.tenant_id,
+                    backend=request.backend_name,
+                    status_code=upstream.status_code,
+                    duration_seconds=duration,
+                )
+                self._logger.event(
+                    "request_completed",
+                    request_id=request.request_id,
+                    tenant_id=request.tenant_id,
+                    backend=request.backend_name,
+                    status_code=upstream.status_code,
+                )
+
         async def governed_chunks():
-            nonlocal first_chunk_seen, stream_completed
+            nonlocal first_chunk_seen
+            outcome = (
+                "success" if upstream.status_code < 400 else "provider_error"
+            )
+            reason: str | None = None
             try:
                 async for chunk in capture:
                     if not first_chunk_seen:
@@ -249,32 +303,19 @@ class GatewayLifecycle:
                             duration_seconds=first_token,
                         )
                     yield chunk
-                stream_completed = True
+            except (GeneratorExit, asyncio.CancelledError):
+                outcome = "cancelled"
+                reason = "client_cancelled"
+                raise
+            except BaseException:
+                outcome = "stream_error"
+                reason = "partial_stream_failure"
+                raise
             finally:
                 await settle_once()
                 duration = loop.time() - stream_started
                 self._metrics.stream_duration_seconds.observe(duration)
-                if stream_completed:
-                    self._record_provider_status(upstream.status_code)
-                    outcome = (
-                        "success" if upstream.status_code < 400 else "provider_error"
-                    )
-                    self._metrics.requests_completed.labels(outcome=outcome).inc()
-                    self._logger.event(
-                        "stream_completed",
-                        request_id=request.request_id,
-                        tenant_id=request.tenant_id,
-                        backend=request.backend_name,
-                        status_code=upstream.status_code,
-                        duration_seconds=duration,
-                    )
-                    self._logger.event(
-                        "request_completed",
-                        request_id=request.request_id,
-                        tenant_id=request.tenant_id,
-                        backend=request.backend_name,
-                        status_code=upstream.status_code,
-                    )
+                await record_terminal(outcome, duration, reason)
 
         async def close_owned_resources() -> None:
             try:
@@ -283,7 +324,14 @@ class GatewayLifecycle:
                 try:
                     await settle_once()
                 finally:
-                    await lease.release()
+                    try:
+                        await lease.release()
+                    finally:
+                        await record_terminal(
+                            "cancelled",
+                            loop.time() - stream_started,
+                            "client_cancelled",
+                        )
 
         return UpstreamResponse.streaming_response(
             status_code=upstream.status_code,

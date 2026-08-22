@@ -5,29 +5,30 @@ instead of turning every failure into status 500. Day 1 through Day 3
 transport, quota, queue, timeout, cancellation, and budget paths have
 executable coverage.
 
-| Failure | Status / behavior | Retryable | Required cleanup |
-|---|---:|---|---|
-| Malformed request | 400 | No | No quota, budget, queue, or upstream state acquired |
-| Unsupported or unbounded request shape | 422 | No | Reject before reservation or dispatch |
-| Unknown model pricing | 422 | No | Reject before quota, reservation, or dispatch |
-| Unknown tenant | 403 | No | Reject before policy consumption |
-| Tenant RPM or estimated TPM exhausted | 429 with bounded `Retry-After` | Yes | Hierarchical decision consumes nothing |
-| Provider RPM or estimated TPM exhausted | 429 with bounded `Retry-After` | Yes | Hierarchical decision consumes nothing |
-| Queue full | 503 | Yes | Release undispatched monetary reservation |
-| Queue deadline exceeded | 504 | Yes | Remove work item and release undispatched reservation |
-| Internal budget exhausted | 402 | Not until budget changes | Do not enqueue or dispatch |
-| Idempotency key reused with different fingerprint | 409 | No without correcting request | Preserve original reservation |
-| Matching duplicate operation | 409 | No response replay in alpha | Preserve original terminal or active reservation; never redispatch |
-| Upstream rate limit | 429 | Yes, subject to client policy | Close response; settle conservatively if dispatched |
-| Upstream timeout | 504 | Yes | Close response/stream, release lease, preserve cancellation and ledger semantics |
-| Upstream unavailable or connection failure | 503 | Yes | Same post-dispatch cleanup; do not expose secrets |
-| Upstream invalid response before downstream bytes | 502 | Maybe | Close response and classify failure |
-| Upstream 5xx | 502 | Yes | Count provider failure; safely redact body |
-| Client cancellation | No response | No | Remove queued work or close upstream; release lease; release only if undispatched |
-| Stream failure before first downstream byte | Map typed upstream failure | Depends on cause | Close upstream and finalize ledger state |
-| Stream failure after partial output | Terminate stream; no replacement JSON status | Client decides | Log ambiguous usage, close upstream, settle conservatively |
-| Actual cost exceeds reservation | Preserve provider response if otherwise valid; ledger state `OVERRUN` | No automatic retry | Store actual cost, increment metric, emit high-severity audit log |
-| Internal invariant violation | 500 | No | Best-effort cleanup plus high-severity structured log |
+| Trigger | API status / behavior | Retryable | Ledger action | Lease / stream action | Observable signal |
+|---|---:|---|---|---|---|
+| Malformed request | 400 `invalid_request` | No | None acquired | None acquired | rejection reason log/counter |
+| Oversized body | 413 `request_body_too_large` | No | None acquired | None acquired | rejection reason log/counter |
+| Unsupported or unbounded shape | 422 `unsupported_request_shape` | No | None acquired | None acquired | rejection reason log/counter |
+| Unknown pricing | 422 `unknown_pricing` | No | None acquired | None acquired | rejection reason log/counter |
+| Unknown tenant | 403 `unknown_tenant` | No | None acquired | None acquired | rejection reason log/counter |
+| Tenant or provider RPM/TPM exhausted | 429 plus bounded `Retry-After` | Yes | None acquired | None acquired | typed quota rejection |
+| Queue full | 503 `queue_full` | Yes | `RESERVED -> RELEASED` | No lease granted | rejection; zero gauges |
+| Queue deadline | 504 `queue_deadline_exceeded` | Maybe | `RESERVED -> RELEASED` | Remove item; no lease | rejection; zero gauges |
+| Internal budget exhausted | 402 `budget_exhausted` | After policy change | No row created | Never queued | budget rejection |
+| Same key, changed fingerprint | 409 `idempotency_conflict` | No | Original row unchanged | Never queued | conflict rejection |
+| Matching duplicate | 409 `duplicate_request` | No replay in alpha | Original row unchanged | Never redispatched | duplicate rejection |
+| Provider 429 | 429 `upstream_rate_limited` | Yes | Conservative settlement | Close response; release once | provider-429 counter |
+| Provider 5xx | 502 `upstream_error` | Yes | Conservative settlement | Close response; release once | provider-5xx counter |
+| Provider timeout | 504 `upstream_timeout` | Yes | Conservative settlement | Close if opened; release once | typed failure log/counter |
+| Connection/reset before response | 503 `upstream_unavailable` | Yes | Conservative settlement | Release once | typed failure log/counter |
+| Invalid response before bytes | 502 `upstream_invalid_response` | Maybe | Conservative settlement | Close and release once | typed failure log/counter |
+| Queued client cancellation | No response | No | `RESERVED -> RELEASED` | Remove item | cancellation counter; zero queue |
+| Active/stream cancellation | No response | No | Conservative post-dispatch settlement | Close upstream; release once | cancellation counter/log |
+| Malformed SSE event | Relay; process stays healthy | Client decides | Use later usage or conservative amount | Close once | stream completion |
+| Failure after partial bytes | Terminate; status cannot change | Client decides | Conservative if usage unknown | Close and release once | `stream_error` + failure log |
+| Actual exceeds reservation | Valid provider response; `OVERRUN` | No automatic retry | Store full actual | Normal release | overrun counter + error log |
+| Internal invariant violation | 500 | No | Path-specific best effort | Path-specific best effort | error log |
 
 ## Dispatch and monetary ambiguity
 
@@ -60,3 +61,18 @@ and raw request identifiers are never exposed in error details or metric labels.
 alpha does not automatically retry provider calls: doing so could duplicate
 billable dispatch after an ambiguous failure. Automatic retry orchestration is
 a post-alpha extension and is not required for `v0.1.0-alpha`.
+
+## Executable evidence
+
+- `tests/integration/test_failure_matrix.py` couples HTTP behavior, reservation
+  state, capacity cleanup, stream closure, and metrics for transport and partial
+  streaming failures.
+- `tests/integration/test_chat_route.py` injects provider 429/500, timeout, and
+  malformed SSE behavior.
+- `tests/integration/test_day2_admission_route.py` proves queue full, deadline,
+  and queued cancellation cleanup at the HTTP boundary.
+- `tests/integration/test_day3_budget_route.py` proves budget exhaustion,
+  idempotency behavior, conservative settlement, and honest overruns.
+- `tests/concurrency/test_admission.py` and
+  `tests/concurrency/test_gateway_lifecycle.py` exercise the races behind the
+  table rather than relying on timing alone.

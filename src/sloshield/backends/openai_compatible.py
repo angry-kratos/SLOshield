@@ -86,6 +86,8 @@ class OpenAICompatibleBackend:
             raise UpstreamTimeout() from error
         except httpx.TransportError as error:
             raise UpstreamUnavailable() from error
+        except OSError as error:
+            raise UpstreamUnavailable() from error
 
     @staticmethod
     async def _read_body(response: httpx.Response) -> bytes:
