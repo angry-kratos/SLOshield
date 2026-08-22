@@ -9,7 +9,7 @@ from collections.abc import AsyncIterator
 
 from fastapi import APIRouter, Depends, Request, Response
 from fastapi.responses import StreamingResponse
-from pydantic import BaseModel, ConfigDict, Field, ValidationError
+from pydantic import BaseModel, ConfigDict, Field, ValidationError, model_validator
 
 from sloshield.api.dependencies import AppServices, get_services
 from sloshield.backends.base import UpstreamResponse
@@ -21,8 +21,14 @@ from sloshield.errors import (
     UpstreamProviderError,
     UpstreamRateLimited,
     UnsupportedRequestShape,
+    UnknownTenant,
 )
 from sloshield.models import JsonObject, NormalizedRequest, new_request_id
+from sloshield.pricing.estimator import (
+    cost_microusd,
+    estimate_input_tokens,
+    maximum_output_tokens,
+)
 from sloshield.usage import UsageCapturingStream
 
 router = APIRouter()
@@ -43,7 +49,14 @@ class ChatRequest(BaseModel):
     model: Annotated[str, Field(min_length=1, max_length=200)]
     messages: Annotated[list[ChatMessage], Field(min_length=1, max_length=1_000)]
     max_tokens: Annotated[int | None, Field(gt=0)] = None
+    max_completion_tokens: Annotated[int | None, Field(gt=0)] = None
     stream: bool = False
+
+    @model_validator(mode="after")
+    def output_bound_must_be_unambiguous(self) -> "ChatRequest":
+        if self.max_tokens is not None and self.max_completion_tokens is not None:
+            raise ValueError("specify only one output-token bound")
+        return self
 
 
 def _bounded_header(
@@ -76,16 +89,6 @@ async def _read_json_object(request: Request, maximum_bytes: int) -> object:
         raise InvalidRequest("request body is invalid JSON") from error
 
 
-def _estimate_input_tokens(request: ChatRequest) -> int:
-    """Conservative temporary byte bound, replaced by Day 2 estimation work."""
-
-    byte_count = sum(
-        len(message.role.encode("utf-8")) + len(message.content.encode("utf-8"))
-        for message in request.messages
-    )
-    return max(1, byte_count)
-
-
 def _estimate_cost_microusd(
     *,
     input_tokens: int,
@@ -93,11 +96,12 @@ def _estimate_cost_microusd(
     services: AppServices,
 ) -> int:
     provider = services.settings.provider
-    numerator = (
-        input_tokens * provider.input_microusd_per_million_tokens
-        + maximum_output_tokens * provider.output_microusd_per_million_tokens
+    return cost_microusd(
+        input_tokens,
+        maximum_output_tokens,
+        provider.input_microusd_per_million_tokens,
+        provider.output_microusd_per_million_tokens,
     )
-    return (numerator + 999_999) // 1_000_000
 
 
 def _normalize_request(
@@ -124,12 +128,25 @@ def _normalize_request(
         name="idempotency-key",
     )
 
-    policy_maximum = services.settings.default_tenant_policy.max_tokens_per_request
-    maximum_output_tokens = min(ingress.max_tokens or policy_maximum, policy_maximum)
-    normalized_body = ingress.model_dump(mode="json")
-    normalized_body["max_tokens"] = maximum_output_tokens
+    tenant_policy = services.settings.tenant_policies.get(tenant_id)
+    if tenant_policy is None:
+        raise UnknownTenant()
+    policy_maximum = tenant_policy.max_tokens_per_request
+    requested_output = (
+        ingress.max_completion_tokens
+        if ingress.max_completion_tokens is not None
+        else ingress.max_tokens
+    )
+    bounded_output = maximum_output_tokens(requested_output, policy_maximum)
+    normalized_body = ingress.model_dump(mode="json", exclude_none=True)
+    if ingress.max_completion_tokens is not None:
+        normalized_body["max_completion_tokens"] = bounded_output
+    else:
+        normalized_body["max_tokens"] = bounded_output
     normalized_body["stream"] = ingress.stream
-    input_tokens = _estimate_input_tokens(ingress)
+    input_tokens = estimate_input_tokens(
+        (message.role, message.content) for message in ingress.messages
+    )
     now = monotonic()
 
     return NormalizedRequest(
@@ -142,10 +159,10 @@ def _normalize_request(
         queue_deadline=now + services.settings.max_queue_wait_seconds,
         provider_deadline=now + services.settings.provider.timeout_seconds,
         estimated_input_tokens=input_tokens,
-        maximum_output_tokens=maximum_output_tokens,
+        maximum_output_tokens=bounded_output,
         estimated_cost_microusd=_estimate_cost_microusd(
             input_tokens=input_tokens,
-            maximum_output_tokens=maximum_output_tokens,
+            maximum_output_tokens=bounded_output,
             services=services,
         ),
         stream=ingress.stream,
@@ -188,7 +205,7 @@ async def chat_completions(
         services.settings.max_request_body_bytes,
     )
     normalized = _normalize_request(body, request, services, request_id)
-    upstream = await services.backend.send(normalized)
+    upstream = await services.lifecycle.send(normalized)
     await _raise_for_upstream_error(upstream)
 
     response_headers = {**upstream.headers, "x-request-id": normalized.request_id}

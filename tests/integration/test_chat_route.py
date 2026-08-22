@@ -16,7 +16,10 @@ def gateway_settings(**overrides: object) -> Settings:
             base_url="http://fake-provider",
             timeout_seconds=2.0,
         ),
-        "default_tenant_policy": TenantPolicy(max_tokens_per_request=64),
+        "tenant_policies": {
+            "default": TenantPolicy(max_tokens_per_request=64),
+            "tenant-a": TenantPolicy(max_tokens_per_request=64),
+        },
         "max_request_body_bytes": 2_048,
     }
     values.update(overrides)
@@ -330,3 +333,40 @@ async def test_upstream_timeout_is_typed_and_preserves_request_id() -> None:
             "message": "upstream provider timed out",
         }
     }
+
+
+async def test_tenant_rpm_is_enforced_before_provider_dispatch(
+    provider_state: FakeProviderState,
+) -> None:
+    provider_transport = httpx.ASGITransport(
+        app=create_provider_app(state=provider_state)
+    )
+    settings = gateway_settings(
+        tenant_policies={
+            "default": TenantPolicy(
+                requests_per_minute=1,
+                tokens_per_minute=10_000,
+                max_tokens_per_request=64,
+            )
+        }
+    )
+    gateway = create_app(
+        settings=settings,
+        client_factory=lambda settings: httpx.AsyncClient(
+            transport=provider_transport
+        ),
+    )
+
+    async with gateway.router.lifespan_context(gateway):
+        async with httpx.AsyncClient(
+            transport=httpx.ASGITransport(app=gateway),
+            base_url="http://gateway",
+        ) as client:
+            first = await client.post("/v1/chat/completions", json=request_body())
+            second = await client.post("/v1/chat/completions", json=request_body())
+
+    assert first.status_code == 200
+    assert second.status_code == 429
+    assert second.headers["retry-after"] == "60"
+    assert second.json()["error"]["code"] == "tenant_rpm_exceeded"
+    assert len(provider_state.received_requests) == 1

@@ -11,11 +11,17 @@ from fastapi.responses import JSONResponse
 from sloshield.api.dependencies import AppServices
 from sloshield.api.chat import router as chat_router
 from sloshield.api.health import router as health_router
+from sloshield.admission.controller import AdmissionController
+from sloshield.backends.base import Backend
 from sloshield.backends.openai_compatible import OpenAICompatibleBackend
 from sloshield.config import Settings
 from sloshield.errors import SLOShieldError
+from sloshield.lifecycle import GatewayLifecycle
+from sloshield.quotas.manager import QuotaManager
+from sloshield.quotas.policies import QuotaPolicy
 
 type HttpClientFactory = Callable[[Settings], httpx.AsyncClient]
+type BackendFactory = Callable[[httpx.AsyncClient, Settings], Backend]
 
 
 def _create_http_client(settings: Settings) -> httpx.AsyncClient:
@@ -31,32 +37,64 @@ def _create_http_client(settings: Settings) -> httpx.AsyncClient:
 def create_app(
     settings: Settings | None = None,
     client_factory: HttpClientFactory | None = None,
+    backend_factory: BackendFactory | None = None,
 ) -> FastAPI:
     """Compose the gateway without allocating network resources at import time."""
 
     resolved_settings = settings if settings is not None else Settings()
     resolved_client_factory = client_factory or _create_http_client
+    resolved_backend_factory = backend_factory or (
+        lambda client, app_settings: OpenAICompatibleBackend(
+            client,
+            app_settings.provider,
+        )
+    )
 
     @asynccontextmanager
     async def lifespan(application: FastAPI):
         http_client = resolved_client_factory(resolved_settings)
         services: AppServices | None = None
+        admission: AdmissionController | None = None
         try:
-            backend = OpenAICompatibleBackend(
-                http_client,
-                resolved_settings.provider,
+            backend = resolved_backend_factory(http_client, resolved_settings)
+            admission = AdmissionController(
+                resolved_settings.max_concurrency,
+                resolved_settings.max_queue_size,
             )
+            quotas = QuotaManager(
+                provider_policy=QuotaPolicy(
+                    resolved_settings.provider.requests_per_minute,
+                    resolved_settings.provider.tokens_per_minute,
+                ),
+                tenant_policies={
+                    tenant_id: QuotaPolicy(
+                        policy.requests_per_minute,
+                        policy.tokens_per_minute,
+                    )
+                    for tenant_id, policy in resolved_settings.tenant_policies.items()
+                },
+            )
+            lifecycle = GatewayLifecycle(admission, quotas, backend)
             services = AppServices(
                 settings=resolved_settings,
                 http_client=http_client,
                 backend=backend,
+                admission=admission,
+                quotas=quotas,
+                lifecycle=lifecycle,
             )
             application.state.services = services
+            await admission.start()
             services.ready = True
             yield
         finally:
             if services is not None:
                 services.ready = False
+            if admission is not None:
+                await admission.close()
+                await admission.wait_for_idle(
+                    resolved_settings.shutdown_grace_seconds
+                )
             await http_client.aclose()
 
     application = FastAPI(title="SLOShield", lifespan=lifespan)

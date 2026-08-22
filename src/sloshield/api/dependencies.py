@@ -4,7 +4,10 @@ import httpx
 from fastapi import Request
 
 from sloshield.backends.base import Backend
+from sloshield.admission.controller import AdmissionController
 from sloshield.config import Settings
+from sloshield.lifecycle import GatewayLifecycle
+from sloshield.quotas.manager import QuotaManager
 
 
 @dataclass(slots=True)
@@ -14,6 +17,9 @@ class AppServices:
     settings: Settings
     http_client: httpx.AsyncClient
     backend: Backend
+    admission: AdmissionController
+    quotas: QuotaManager
+    lifecycle: GatewayLifecycle
     ready: bool = False
 
 
@@ -31,4 +37,3 @@ def get_optional_services(request: Request) -> AppServices | None:
 
     services = getattr(request.app.state, "services", None)
     return services if isinstance(services, AppServices) else None
-
