@@ -10,6 +10,7 @@ import httpx
 from fake_provider.app import FakeProviderState, create_app as create_provider_app
 from sloshield.config import ProviderConfig, Settings, TenantPolicy
 from sloshield.main import create_app
+from sloshield.ledger.service import BudgetLedger
 
 
 async def test_request_emits_safe_events_and_updates_metrics(
@@ -67,7 +68,12 @@ async def test_request_emits_safe_events_and_updates_metrics(
         lifecycle_logger.removeHandler(caplog.handler)
 
     assert response.status_code == 200
-    events = [getattr(record, "event", None) for record in caplog.records]
+    request_records = [
+        record
+        for record in caplog.records
+        if getattr(record, "request_id", None) == "observable-request"
+    ]
+    events = [getattr(record, "event", None) for record in request_records]
     assert events == [
         "request_received",
         "quota_checked",
@@ -78,7 +84,7 @@ async def test_request_emits_safe_events_and_updates_metrics(
         "budget_settled",
         "request_completed",
     ]
-    for record in caplog.records:
+    for record in request_records:
         assert record.request_id == "observable-request"
         assert record.tenant_id == "tenant-a"
 
@@ -125,11 +131,16 @@ async def test_invalid_body_is_counted_and_logged_without_body_content(
         lifecycle_logger.removeHandler(caplog.handler)
 
     assert response.status_code == 400
-    assert [record.event for record in caplog.records] == [
+    request_records = [
+        record
+        for record in caplog.records
+        if getattr(record, "request_id", None) == "invalid-observable"
+    ]
+    assert [record.event for record in request_records] == [
         "request_received",
         "request_failed",
     ]
-    assert caplog.records[-1].reason == "invalid_request"
+    assert request_records[-1].reason == "invalid_request"
     assert "must-not-leak" not in "\n".join(
         record.getMessage() for record in caplog.records
     )
@@ -138,3 +149,36 @@ async def test_invalid_body_is_counted_and_logged_without_body_content(
         'sloshield_requests_rejected_total{reason="invalid_request"} 1.0'
         in metrics.text
     )
+
+
+async def test_restart_hydrates_budget_gauges_from_durable_totals(
+    tmp_path: Path,
+) -> None:
+    database = tmp_path / "metrics-restart.db"
+    ledger = BudgetLedger(database)
+    await ledger.start()
+    try:
+        await ledger.ensure_budget("default", 10_000_000)
+        await ledger.reserve("settled", "default", "fingerprint", 1_000)
+        await ledger.mark_dispatched("settled")
+        await ledger.settle("settled", 500)
+        await ledger.reserve("stale", "default", "stale-fingerprint", 700)
+    finally:
+        await ledger.close()
+
+    gateway = create_app(
+        Settings(
+            environment="test",
+            database_path=database,
+            provider=ProviderConfig(base_url="http://fake-provider"),
+        )
+    )
+    async with gateway.router.lifespan_context(gateway):
+        async with httpx.AsyncClient(
+            transport=httpx.ASGITransport(app=gateway),
+            base_url="http://gateway",
+        ) as client:
+            metrics = (await client.get("/metrics")).text
+
+    assert "sloshield_settled_budget_microusd 500.0" in metrics
+    assert "sloshield_reserved_budget_microusd 0.0" in metrics

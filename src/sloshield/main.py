@@ -104,7 +104,20 @@ def create_app(
             await ledger.start()
             for tenant_id, policy in resolved_settings.tenant_policies.items():
                 await ledger.ensure_budget(tenant_id, policy.budget_microusd)
-            await ledger.recover()
+            recovery = await ledger.recover()
+            _, spent_microusd, reserved_microusd = await ledger.aggregate_totals()
+            metrics.settled_budget_microusd.set(spent_microusd)
+            metrics.reserved_budget_microusd.set(reserved_microusd)
+            lifecycle_logger.event(
+                "ledger_recovered",
+                request_id="system",
+                tenant_id="system",
+                backend=resolved_settings.provider.name,
+                reason=(
+                    f"expired={recovery.expired},"
+                    f"conservative={recovery.conservatively_settled}"
+                ),
+            )
             lifecycle = GatewayLifecycle(
                 admission,
                 quotas,

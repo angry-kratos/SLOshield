@@ -448,6 +448,25 @@ class BudgetLedger:
 
         return await self._worker.execute(read)
 
+    async def aggregate_totals(self) -> tuple[int, int, int]:
+        """Return configured, spent, and reserved totals across all tenants."""
+
+        def read(connection: sqlite3.Connection) -> tuple[int, int, int]:
+            row = connection.execute(
+                """
+                SELECT
+                    COALESCE(SUM(limit_microusd), 0),
+                    COALESCE(SUM(spent_microusd), 0),
+                    COALESCE(SUM(reserved_microusd), 0)
+                FROM budgets
+                """
+            ).fetchone()
+            if row is None:
+                return 0, 0, 0
+            return int(row[0]), int(row[1]), int(row[2])
+
+        return await self._worker.execute(read)
+
     @staticmethod
     def _read_reservation(
         connection: sqlite3.Connection,

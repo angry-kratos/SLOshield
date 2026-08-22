@@ -159,7 +159,7 @@ class GatewayLifecycle:
             await self._ledger.mark_dispatched(request.idempotency_key)
         except BaseException:
             try:
-                await self._resolve_failed_dispatch(request.idempotency_key)
+                await self._resolve_failed_dispatch(request)
             finally:
                 await lease.release()
             raise
@@ -391,9 +391,22 @@ class GatewayLifecycle:
         elif status_code >= 500:
             self._metrics.provider_5xx.inc()
 
-    async def _resolve_failed_dispatch(self, idempotency_key: str) -> None:
-        reservation = await self._ledger.get(idempotency_key)
+    async def _resolve_failed_dispatch(self, request: NormalizedRequest) -> None:
+        reservation = await self._ledger.get(request.idempotency_key)
         if reservation.status is ReservationStatus.RESERVED:
-            await self._ledger.release(idempotency_key)
+            released = await self._ledger.release(request.idempotency_key)
+            self._metrics.reserved_budget_microusd.dec(
+                released.reserved_microusd
+            )
+            self._logger.event(
+                "budget_released",
+                request_id=request.request_id,
+                tenant_id=request.tenant_id,
+                backend=request.backend_name,
+                amount_microusd=released.reserved_microusd,
+            )
         elif reservation.status is ReservationStatus.DISPATCHED:
-            await self._ledger.settle_conservatively(idempotency_key)
+            settled = await self._ledger.settle_conservatively(
+                request.idempotency_key
+            )
+            self._record_settlement(request, settled, None)
