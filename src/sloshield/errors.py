@@ -5,6 +5,7 @@ class ErrorCode(StrEnum):
     INVALID_REQUEST = "invalid_request"
     REQUEST_BODY_TOO_LARGE = "request_body_too_large"
     UNSUPPORTED_REQUEST_SHAPE = "unsupported_request_shape"
+    UNKNOWN_PRICING = "unknown_pricing"
     UNKNOWN_TENANT = "unknown_tenant"
     TENANT_RPM_EXCEEDED = "tenant_rpm_exceeded"
     TENANT_TPM_EXCEEDED = "tenant_tpm_exceeded"
@@ -60,6 +61,15 @@ class RequestBodyTooLarge(SLOShieldError):
 class UnsupportedRequestShape(SLOShieldError):
     def __init__(self, message: str = "request shape is unsupported") -> None:
         super().__init__(ErrorCode.UNSUPPORTED_REQUEST_SHAPE, message, 422)
+
+
+class UnknownPricing(SLOShieldError):
+    def __init__(self) -> None:
+        super().__init__(
+            ErrorCode.UNKNOWN_PRICING,
+            "model pricing is not configured",
+            422,
+        )
 
 
 class UnknownTenant(SLOShieldError):

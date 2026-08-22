@@ -47,6 +47,8 @@ class OpenAICompatibleBackend:
             headers["authorization"] = f"Bearer {secret}"
 
         upstream_body = {**request.body, "stream": request.stream}
+        if request.stream and self._provider.kind == "openai":
+            upstream_body["stream_options"] = {"include_usage": True}
         upstream_request = self._client.build_request(
             "POST",
             _upstream_url(self._provider),

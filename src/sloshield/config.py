@@ -5,20 +5,48 @@ from pydantic import BaseModel, ConfigDict, Field, HttpUrl, SecretStr, model_val
 from pydantic_settings import BaseSettings, SettingsConfigDict
 
 
+class ModelPricing(BaseModel):
+    """User-configured integer rates; values are not provider facts."""
+
+    model_config = ConfigDict(extra="forbid")
+
+    input_microusd_per_million_tokens: int = Field(default=0, ge=0)
+    output_microusd_per_million_tokens: int = Field(default=0, ge=0)
+
+
 class ProviderConfig(BaseModel):
     """Connection and pricing policy for one configured upstream provider."""
 
     model_config = ConfigDict(extra="forbid")
 
     name: str = Field(default="fake", min_length=1)
-    kind: Literal["fake", "openai_compatible"] = "fake"
+    kind: Literal["fake", "local", "openai", "openai_compatible"] = "fake"
     base_url: HttpUrl = HttpUrl("http://127.0.0.1:9001")
     api_key: SecretStr | None = None
     timeout_seconds: float = Field(default=90.0, gt=0)
     requests_per_minute: int = Field(default=600, gt=0)
     tokens_per_minute: int = Field(default=1_000_000, gt=0)
-    input_microusd_per_million_tokens: int = Field(default=0, ge=0)
-    output_microusd_per_million_tokens: int = Field(default=0, ge=0)
+    model_pricing: dict[str, ModelPricing] = Field(
+        default_factory=lambda: {"fake-model": ModelPricing()}
+    )
+
+    @model_validator(mode="after")
+    def validate_profile_and_pricing(self) -> Self:
+        if self.kind == "openai" and (
+            self.api_key is None or not self.api_key.get_secret_value()
+        ):
+            raise ValueError("hosted OpenAI profile requires an API key")
+        if not self.model_pricing or any(
+            not model_name.strip() for model_name in self.model_pricing
+        ):
+            raise ValueError("at least one named model price is required")
+        if self.kind == "openai" and any(
+            price.input_microusd_per_million_tokens == 0
+            or price.output_microusd_per_million_tokens == 0
+            for price in self.model_pricing.values()
+        ):
+            raise ValueError("hosted OpenAI model prices must be positive")
+        return self
 
 
 class TenantPolicy(BaseModel):

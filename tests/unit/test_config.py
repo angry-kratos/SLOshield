@@ -3,7 +3,7 @@ from pathlib import Path
 import pytest
 from pydantic import ValidationError
 
-from sloshield.config import ProviderConfig, Settings, TenantPolicy
+from sloshield.config import ModelPricing, ProviderConfig, Settings, TenantPolicy
 
 
 def test_zero_concurrency_is_rejected() -> None:
@@ -63,3 +63,26 @@ def test_static_tenant_policy_mapping_is_validated() -> None:
 
     assert settings.tenant_policies["tenant-a"].requests_per_minute == 12
     assert settings.tenant_policies["tenant-a"].tokens_per_minute == 345
+
+
+def test_hosted_openai_profile_requires_gateway_owned_key() -> None:
+    with pytest.raises(ValidationError, match="requires an API key"):
+        ProviderConfig(kind="openai")
+
+
+def test_hosted_openai_profile_rejects_zero_placeholder_pricing() -> None:
+    with pytest.raises(ValidationError, match="prices must be positive"):
+        ProviderConfig(kind="openai", api_key="configured-secret")
+
+
+def test_model_pricing_mapping_is_explicit() -> None:
+    provider = ProviderConfig(
+        model_pricing={
+            "model-a": ModelPricing(
+                input_microusd_per_million_tokens=12,
+                output_microusd_per_million_tokens=34,
+            )
+        }
+    )
+
+    assert set(provider.model_pricing) == {"model-a"}
