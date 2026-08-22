@@ -12,6 +12,7 @@ class ErrorCode(StrEnum):
     PROVIDER_TPM_EXCEEDED = "provider_tpm_exceeded"
     QUEUE_FULL = "queue_full"
     QUEUE_DEADLINE_EXCEEDED = "queue_deadline_exceeded"
+    ADMISSION_CLOSED = "admission_closed"
     BUDGET_EXHAUSTED = "budget_exhausted"
     IDEMPOTENCY_CONFLICT = "idempotency_conflict"
     DUPLICATE_REQUEST = "duplicate_request"
@@ -128,6 +129,16 @@ class QueueDeadlineExceeded(SLOShieldError):
             ErrorCode.QUEUE_DEADLINE_EXCEEDED,
             "request deadline expired while waiting for capacity",
             504,
+        )
+
+
+class AdmissionClosed(SLOShieldError):
+    def __init__(self) -> None:
+        super().__init__(
+            ErrorCode.ADMISSION_CLOSED,
+            "gateway admission is shutting down",
+            503,
+            retry_after_seconds=1,
         )
 
 
