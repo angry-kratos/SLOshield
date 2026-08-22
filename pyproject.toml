@@ -23,8 +23,11 @@ dev = [
     "pytest-asyncio>=0.24,<1",
 ]
 
+[project.scripts]
+sloshield-loadgen = "loadgen.main:main"
+
 [tool.hatch.build.targets.wheel]
-packages = ["src/sloshield"]
+packages = ["src/sloshield", "loadgen"]
 
 [tool.pytest.ini_options]
 addopts = "-ra"

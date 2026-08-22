@@ -2,6 +2,7 @@ from __future__ import annotations
 
 import asyncio
 import json
+import tracemalloc
 from dataclasses import asdict, dataclass
 from time import perf_counter
 
@@ -19,6 +20,8 @@ class TransportResult:
     provider_failed: int
     admission_rejected: int
     maximum_provider_active: int
+    maximum_queue_depth: int
+    peak_traced_memory_bytes: int
     ending_active: int
     ending_queued: int
     p50_latency_ms: float
@@ -66,8 +69,18 @@ def percentile(values: list[float], percentile_value: int) -> float:
 
 async def run_transport(mode: str, requests: int = 100) -> TransportResult:
     provider = SimulatedProvider(latency_seconds=0.02, failure_threshold=8)
+    maximum_queue_depth = 0
+
+    def observe_admission(queued: int, active: int) -> None:
+        nonlocal maximum_queue_depth
+        maximum_queue_depth = max(maximum_queue_depth, queued)
+
     admission = (
-        AdmissionController(max_concurrency=4, max_queue_size=16)
+        AdmissionController(
+            max_concurrency=4,
+            max_queue_size=16,
+            observer=observe_admission,
+        )
         if mode == "bounded"
         else None
     )
@@ -105,11 +118,16 @@ async def run_transport(mode: str, requests: int = 100) -> TransportResult:
         finally:
             latencies.append((perf_counter() - request_started) * 1_000)
 
-    tasks: list[asyncio.Task[None]] = []
-    for index in range(requests):
-        tasks.append(asyncio.create_task(one(index)))
-        await asyncio.sleep(0.001)
-    await asyncio.gather(*tasks)
+    tracemalloc.start()
+    try:
+        tasks: list[asyncio.Task[None]] = []
+        for index in range(requests):
+            tasks.append(asyncio.create_task(one(index)))
+            await asyncio.sleep(0.001)
+        await asyncio.gather(*tasks)
+        _, peak_memory = tracemalloc.get_traced_memory()
+    finally:
+        tracemalloc.stop()
     duration = perf_counter() - started_at
 
     ending_active = admission.active if admission is not None else provider.active
@@ -126,6 +144,8 @@ async def run_transport(mode: str, requests: int = 100) -> TransportResult:
         provider_failed=provider_failed,
         admission_rejected=rejected,
         maximum_provider_active=provider.maximum_active,
+        maximum_queue_depth=maximum_queue_depth,
+        peak_traced_memory_bytes=peak_memory,
         ending_active=ending_active,
         ending_queued=ending_queued,
         p50_latency_ms=round(percentile(latencies, 50), 2),
