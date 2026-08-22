@@ -73,8 +73,8 @@ Read [architecture](docs/architecture.md), [request ownership](docs/request-life
 - Bounded load generator, deterministic fault injection, three saved
   experiments, non-root Docker image, Compose demo, and CI.
 
-The deterministic suite currently contains 157 passing tests; three real
-provider smoke tests are skipped unless explicitly enabled. CI repeats the
+The deterministic suite currently contains 157 passing tests; four real
+provider smoke cases are skipped unless explicitly enabled. CI repeats the
 entire default suite and builds the image without provider credentials.
 
 ## Measured evidence
@@ -87,6 +87,7 @@ host-specific; safety bounds and terminal state are asserted by tests.
 | Uncontrolled vs bounded | [`experiments/uncontrolled_vs_bounded/results.json`](experiments/uncontrolled_vs_bounded/results.json) | Uncontrolled: max 88 provider calls, 86 injected failures. Bounded: max 4 active/16 queued, 80 early rejections, zero provider failures, zero terminal leaks. | Bounded admission converts this simulated saturation into explicit rejection and caps concurrency/memory debt. It is not a model benchmark. |
 | Tenant isolation | [`experiments/tenant_isolation/results.json`](experiments/tenant_isolation/results.json) | Noisy: 5 admitted/15 typed 429. Normal: 20 admitted/0 rejected. | Static quotas isolate configured rates. FIFO is not scheduling fairness or starvation freedom. |
 | Budget overspend | [`experiments/budget_overspend/http_results.json`](experiments/budget_overspend/http_results.json) | 100 simultaneous HTTP attempts: 3 admitted, 97 budget-rejected, 6,750 micro-USD settled, zero reserved/active/queued, maximum internal overshoot 0. | Atomic gateway-internal reservations prevent concurrent estimate overshoot. This does not control the provider invoice. |
+| Real local model capacity | [`experiments/real_local_model/results.json`](experiments/real_local_model/results.json) | Ollama `gemma3:1b` on an RTX 4050: 12 synchronized arrivals, peak 2 active/3 queued, 5 admitted/7 queue-full, zero terminal leaks; SSE completed. | The same admission and transport lifecycle bounds one real local-model run. Timing is host-specific and is not a general GPU benchmark. |
 
 Reproduce:
 
@@ -94,6 +95,17 @@ Reproduce:
 python -m experiments.uncontrolled_vs_bounded.run
 python -m experiments.tenant_isolation.run
 python -m experiments.budget_overspend.http_run
+```
+
+The optional real-model experiment requires a running Ollama server with
+`gemma3:1b` already pulled:
+
+```powershell
+$env:SLOSHIELD_RUN_LOCAL_MODEL='1'
+$env:SLOSHIELD_LOCAL_MODEL_BASE_URL='http://127.0.0.1:11434'
+$env:SLOSHIELD_LOCAL_MODEL_NAME='gemma3:1b'
+python -m pytest -q tests/integration/test_live_provider_smoke.py -k local
+python -m experiments.real_local_model.run
 ```
 
 Method and confounders are documented in

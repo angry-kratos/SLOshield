@@ -64,12 +64,32 @@ race and queried afterward.
 This proves internal reservation arithmetic and cleanup. It does not reconcile
 an external invoice or guarantee estimates/prices match provider billing.
 
+## Optional real local model capacity check
+
+This post-release experiment sends twelve synchronized requests through the
+in-process SLOShield HTTP boundary to an operator-managed Ollama server. The
+recorded configuration uses `gemma3:1b`, active concurrency two, and queue
+capacity three. It samples the admission controller's owner state, captures
+Prometheus counters and histograms, and follows the overload burst with one SSE
+request.
+
+The runner fails if active or queued state exceeds its configured bound, if
+terminal state is non-zero, if the queue-full path is not exercised, or if the
+queued counter disagrees with actual successful enqueues. Provider-reported
+tokens and the local GPU/model identity are saved with the result.
+
+This is a single warm-host observation. Gateway and provider share the laptop;
+arrival ordering, model residency, GPU clocks, background load, and Ollama
+version are uncontrolled. It validates integration and capacity invariants,
+not comparative model throughput, production sizing, or adaptive concurrency.
+
 ## Reproduction and drift
 
 ```powershell
 python -m experiments.uncontrolled_vs_bounded.run
 python -m experiments.tenant_isolation.run
 python -m experiments.budget_overspend.http_run
+python -m experiments.real_local_model.run
 ```
 
 Regeneration overwrites the corresponding result JSON. Review parameter and

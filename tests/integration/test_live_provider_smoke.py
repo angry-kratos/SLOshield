@@ -66,8 +66,10 @@ async def test_live_openai_normal_and_streaming_smoke(
 
 
 @pytest.mark.skipif(not RUN_LOCAL, reason="local model smoke test is opt-in")
+@pytest.mark.parametrize("stream", [False, True])
 async def test_local_openai_compatible_model_uses_full_gateway_lifecycle(
     tmp_path: Path,
+    stream: bool,
 ) -> None:
     model = os.environ["SLOSHIELD_LOCAL_MODEL_NAME"]
     provider = ProviderConfig(
@@ -91,6 +93,6 @@ async def test_local_openai_compatible_model_uses_full_gateway_lifecycle(
         ) as client:
             response = await client.post(
                 "/v1/chat/completions",
-                json=live_body(model, stream=False),
+                json=live_body(model, stream=stream),
             )
     assert response.status_code == 200
