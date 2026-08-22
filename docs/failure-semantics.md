@@ -1,14 +1,15 @@
 # Failure semantics contract
 
 Internal code uses typed failures, and the HTTP layer maps them deliberately
-instead of turning every failure into status 500. Day 1 and Day 2 transport,
-quota, queue, timeout, and cancellation paths have executable coverage. Budget
-rows remain Day 3 requirements.
+instead of turning every failure into status 500. Day 1 through Day 3
+transport, quota, queue, timeout, cancellation, and budget paths have
+executable coverage.
 
-| Failure | Planned status / behavior | Retryable | Required cleanup |
+| Failure | Status / behavior | Retryable | Required cleanup |
 |---|---:|---|---|
 | Malformed request | 400 | No | No quota, budget, queue, or upstream state acquired |
 | Unsupported or unbounded request shape | 422 | No | Reject before reservation or dispatch |
+| Unknown model pricing | 422 | No | Reject before quota, reservation, or dispatch |
 | Unknown tenant | 403 | No | Reject before policy consumption |
 | Tenant RPM or estimated TPM exhausted | 429 with bounded `Retry-After` | Yes | Hierarchical decision consumes nothing |
 | Provider RPM or estimated TPM exhausted | 429 with bounded `Retry-After` | Yes | Hierarchical decision consumes nothing |
@@ -16,6 +17,7 @@ rows remain Day 3 requirements.
 | Queue deadline exceeded | 504 | Yes | Remove work item and release undispatched reservation |
 | Internal budget exhausted | 402 | Not until budget changes | Do not enqueue or dispatch |
 | Idempotency key reused with different fingerprint | 409 | No without correcting request | Preserve original reservation |
+| Matching duplicate operation | 409 | No response replay in alpha | Preserve original terminal or active reservation; never redispatch |
 | Upstream rate limit | 429 | Yes, subject to client policy | Close response; settle conservatively if dispatched |
 | Upstream timeout | 504 | Yes | Close response/stream, release lease, preserve cancellation and ledger semantics |
 | Upstream unavailable or connection failure | 503 | Yes | Same post-dispatch cleanup; do not expose secrets |
@@ -32,8 +34,8 @@ rows remain Day 3 requirements.
 Before billable dispatch, failure or cancellation releases the reservation.
 After billable dispatch, the gateway cannot infer that the provider charged
 nothing merely because no complete response arrived. Known actual usage is
-settled. Unknown post-dispatch usage is preserved as an auditable ambiguous
-state according to the Day 3 ledger design.
+settled. Unknown post-dispatch usage is conservatively settled at the reserved
+ceiling, preserving an auditable terminal record.
 
 The alpha must never silently clamp actual cost to reserved cost.
 

@@ -10,10 +10,7 @@ simultaneously on another thread is parallelism.
 Cancellation is control flow. It must propagate after cleanup and must not be
 flattened into an ordinary provider error.
 
-## Planned await-point ownership map
-
-Exact function names will emerge during implementation. This table is the
-contract that those functions must preserve.
+## Await-point ownership map
 
 | Phase / likely await | State or resource owned before suspension | What may interleave | Required cancellation behavior |
 |---|---|---|---|
@@ -97,6 +94,6 @@ SQLite operations cannot block the event-loop thread. A naive
 may release the coroutine's lock while its worker thread still uses the shared
 connection.
 
-Day 3 must give the SQLite connection exactly one concurrency owner, such as a
-dedicated worker thread and command queue, or a serialized executor whose work
-is shielded and awaited before ownership is released.
+The ledger gives the SQLite connection exactly one concurrency owner: a
+dedicated worker thread and command queue. Shielded future bridging waits for
+the command to finish even under repeated cancellation before cleanup proceeds.

@@ -1,8 +1,7 @@
 # Invariant-to-test contract
 
-This document defines what must remain true. Day 1 and Day 2 transport,
-admission, and quota rows have executable coverage. Ledger rows remain Day 3
-acceptance requirements and are not current claims.
+This document defines what must remain true. Day 1 through Day 3 transport,
+admission, quota, persistence, and budget rows have executable coverage.
 
 ## Safety invariants
 
@@ -15,7 +14,7 @@ acceptance requirements and are not current claims.
 | INV-05 | A granted lease returns one capacity unit exactly once | Admission lease | Normal cleanup and cancellation both release | `test_double_lease_release_is_idempotent` |
 | INV-06 | A request is quota-approved only when provider and tenant RPM/TPM layers all approve | One quota-manager lock, decide then commit | First bucket consumed before a later bucket rejects | `test_failed_hierarchical_admission_consumes_nothing` |
 | INV-07 | One tenant's allowance cannot bypass provider-wide limits | Provider buckets shared across tenant policies | Several tenants concurrently consume quota | `test_provider_quota_is_shared_across_tenants` |
-| INV-08 | `settled_amount + active_reserved_amount <= budget_limit` inside the alpha ledger | SQLite transaction using integer money | Concurrent reservation attempts | `test_concurrent_reservations_cannot_overspend` |
+| INV-08 | At reservation commit, existing spent plus active reservations plus the new estimate cannot exceed the configured limit | `BEGIN IMMEDIATE` SQLite transaction using integer money | Concurrent reservation attempts | `test_one_hundred_concurrent_reservations_cannot_overspend` |
 | INV-09 | Same idempotency key and fingerprint returns the original reservation; a different fingerprint conflicts | Unique SQLite identity plus transaction | Concurrent retries or key reuse | `test_reservation_is_idempotent` and `test_changed_fingerprint_conflicts` |
 | INV-10 | Repeated settlement never charges twice | Durable terminal transition | Retry after lost response | `test_repeated_settlement_charges_once` |
 | INV-11 | Cancellation before billable dispatch releases monetary reservation | Request lifecycle plus ledger transition | Cancellation during queue/grant/dispatch transition | `test_undispatched_cancellation_releases_reservation` |
@@ -79,4 +78,7 @@ settled = 0
 internal overshoot = 0
 ```
 
-Subsequent idempotent settlements and releases must preserve INV-08.
+Subsequent idempotent settlements and releases preserve aggregate consistency.
+An actual usage overrun can make spent exceed the configured limit; INV-12
+requires recording that external-estimate failure honestly rather than
+pretending INV-08 still bounds actual provider cost.

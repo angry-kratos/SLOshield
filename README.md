@@ -8,17 +8,18 @@ reserved internal budgets.
 ## Status
 
 SLOShield is being built chapter by chapter toward `v0.1.0-alpha`. Day 1
-transport correctness and Day 2 bounded admission plus hierarchical quotas are
-implemented and covered by unit, real HTTP integration, and concurrency tests.
-The SQLite budget ledger, real backend/pricing work, observability, packaging,
-and release evidence remain Day 3 and Day 4 work.
+transport, Day 2 admission/quotas, and Day 3 transactional budget accounting
+are implemented and covered by unit, real HTTP integration, persistence, and
+concurrency tests. Observability, the general load generator, containers, CI,
+and final release evidence remain Day 4 work.
 
 Current proven request path:
 
 ```text
 client -> bounded normalization -> atomic provider/tenant quota decision
-       -> bounded FIFO queue -> active lease -> backend -> JSON/SSE response
-       -> cancellation-safe upstream and lease cleanup
+       -> atomic SQLite reservation -> bounded FIFO queue -> active lease
+       -> durable DISPATCHED marker -> local/hosted backend -> JSON/SSE usage
+       -> actual/conservative settlement -> cancellation-safe cleanup
 ```
 
 ## Alpha thesis
@@ -95,11 +96,24 @@ The alpha may be tagged only after:
 ```powershell
 .\.venv\Scripts\python.exe -m pytest -q tests/unit tests/integration tests/concurrency
 .\.venv\Scripts\python.exe experiments/day2_overload/run.py
+.\.venv\Scripts\python.exe experiments/budget_overspend/run.py
 ```
 
-The saved Day 2 saturation result is in
-`experiments/day2_overload/results.md`. It is a scheduler simulation, not a
-real-model benchmark.
+Saved evidence lives in `experiments/day2_overload/results.md` and
+`experiments/budget_overspend/results.md`. The overload result is a scheduler
+simulation, not a real-model benchmark.
+
+## Day 3 accounting claim
+
+One hundred simultaneous 3,000-micro-dollar reservations against a
+10,000-micro-dollar budget create exactly three reservations, reject 97, and
+finish the reservation race at `spent=0`, `reserved=9,000`, with zero internal
+reservation overshoot. Actual usage above an estimate is stored as `OVERRUN`;
+it is never clamped.
+
+Idempotency provides at-most-once gateway dispatch. Matching retries do not
+reserve or dispatch twice, but the alpha does not persist provider responses
+for replay and therefore does not claim exactly-once provider effects.
 
 ## Trust boundary
 

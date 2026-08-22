@@ -58,27 +58,26 @@ client
   -> validate and normalize bounded request
   -> estimate input tokens, maximum output, and monetary cost
   -> atomically check provider-wide and tenant quotas
-  -> [Day 3] reserve internal monetary budget
+  -> reserve internal monetary budget with BEGIN IMMEDIATE
   -> enqueue bounded work item
   -> receive active-capacity lease
-  -> [Day 3] mark budget reservation DISPATCHED
+  -> durably mark budget reservation DISPATCHED
   -> execute selected backend adapter
   -> capture response and actual usage
-  -> [Day 3] settle, or record conservative ambiguity/overrun
+  -> settle actual usage, or record conservative ambiguity/overrun
   -> release lease and transient resources
   -> return JSON or finish SSE stream
 ```
 
-The Day 2 implementation currently composes quota, queue, lease, and backend;
-quota consumption represents an attempted request and is not refunded after a
-later queue rejection or cancellation. The precise billable dispatch boundary will be fixed with the Day 3 ledger. It
-must occur before the upstream action that may create provider cost and after
-the request has been granted capacity. Cancellation before that boundary
-releases the monetary reservation; cancellation after it cannot assume no cost.
+Quota consumption represents an attempted request and is not refunded after a
+later queue rejection or cancellation. The billable dispatch boundary is the
+durable `RESERVED -> DISPATCHED` commit immediately before `backend.send()`.
+Cancellation before that boundary releases the monetary reservation;
+cancellation after it cannot assume no provider cost.
 
 ## Adapter boundary
 
-The backend interface will eventually expose normal and streaming execution.
+The backend interface exposes normal and streaming execution.
 It is responsible for provider URL construction, authentication, HTTP exchange,
 provider error classification, response parsing, usage extraction, and closing
 upstream responses.
