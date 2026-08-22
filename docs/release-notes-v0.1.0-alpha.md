@@ -16,7 +16,7 @@ This is the first evidence-backed single-process alpha of SLOShield.
 
 ## Evidence
 
-- 156 deterministic tests pass; three opt-in live-provider tests skip by
+- 157 deterministic tests pass; three opt-in live-provider tests skip by
   default.
 - Release-candidate image runs non-root with one worker.
 - Compose request, metrics, and ledger persistence across restart pass.

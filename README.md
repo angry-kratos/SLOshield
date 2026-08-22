@@ -73,7 +73,7 @@ Read [architecture](docs/architecture.md), [request ownership](docs/request-life
 - Bounded load generator, deterministic fault injection, three saved
   experiments, non-root Docker image, Compose demo, and CI.
 
-The deterministic suite currently contains 156 passing tests; three real
+The deterministic suite currently contains 157 passing tests; three real
 provider smoke tests are skipped unless explicitly enabled. CI repeats the
 entire default suite and builds the image without provider credentials.
 

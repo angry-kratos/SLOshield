@@ -67,3 +67,11 @@ def test_post_alpha_scope_is_classified_explicitly() -> None:
     assert "Kubernetes" in roadmap
     assert "dashboard" in roadmap
     assert "OpenTelemetry" in roadmap
+
+
+def test_demo_waits_for_compose_readiness_before_sending_work() -> None:
+    demo = (ROOT / "scripts/demo.py").read_text(encoding="utf-8")
+
+    assert "wait_until_ready" in demo
+    assert "time.monotonic() + timeout_seconds" in demo
+    assert "RemoteDisconnected" in demo

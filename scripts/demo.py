@@ -3,9 +3,11 @@
 from __future__ import annotations
 
 import argparse
+import http.client
 import json
+import time
 from pathlib import Path
-from urllib.error import HTTPError
+from urllib.error import HTTPError, URLError
 from urllib.request import Request, urlopen
 from uuid import uuid4
 
@@ -45,15 +47,27 @@ def body(*, stream: bool) -> dict[str, object]:
     }
 
 
+def wait_until_ready(base_url: str, timeout_seconds: float = 30.0) -> object:
+    deadline = time.monotonic() + timeout_seconds
+    last_result: object = "no response"
+    while time.monotonic() < deadline:
+        try:
+            status, last_result = request_json(f"{base_url}/readyz")
+            if status == 200:
+                return last_result
+        except (URLError, ConnectionError, http.client.RemoteDisconnected) as error:
+            last_result = type(error).__name__
+        time.sleep(0.5)
+    raise SystemExit(f"gateway did not become ready: {last_result}")
+
+
 def main() -> None:
     parser = argparse.ArgumentParser(description="SLOShield 90-second alpha demo")
     parser.add_argument("--base-url", default="http://127.0.0.1:8080")
     args = parser.parse_args()
     base_url = args.base_url.rstrip("/")
 
-    ready_status, ready = request_json(f"{base_url}/readyz")
-    if ready_status != 200:
-        raise SystemExit(f"gateway is not ready: {ready_status} {ready}")
+    ready = wait_until_ready(base_url)
     print(f"1. readiness: {ready}")
 
     request_id = uuid4().hex
