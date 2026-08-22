@@ -1,6 +1,21 @@
 from collections.abc import AsyncIterator
 
-from sloshield.usage import UsageCapturingStream
+from sloshield.usage import UsageCapturingStream, usage_from_json
+
+
+def test_normal_json_usage_aliases_are_normalized() -> None:
+    usage = usage_from_json(
+        b'{"usage":{"input_tokens":7,"output_tokens":11,"total_tokens":18}}'
+    )
+
+    assert usage is not None
+    assert usage.input_tokens == 7
+    assert usage.output_tokens == 11
+
+
+def test_invalid_or_missing_normal_usage_returns_none() -> None:
+    assert usage_from_json(b"not-json") is None
+    assert usage_from_json(b'{"usage":{"prompt_tokens":true}}') is None
 
 
 async def chunks(*values: bytes) -> AsyncIterator[bytes]:
@@ -32,4 +47,3 @@ async def test_malformed_sse_is_relayed_without_crashing_capture() -> None:
         b"data: {malformed-json}\n\ndata: [DONE]\n\n"
     )
     assert capture.usage is None
-

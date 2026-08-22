@@ -2,6 +2,7 @@ from collections.abc import AsyncIterator
 
 import httpx
 import pytest
+from pathlib import Path
 
 from fake_provider.app import FakeProviderState, create_app as create_provider_app
 from fake_provider.scenarios import FakeScenario
@@ -12,6 +13,7 @@ from sloshield.main import create_app
 def gateway_settings(**overrides: object) -> Settings:
     values: dict[str, object] = {
         "environment": "test",
+        "database_path": Path(":memory:"),
         "provider": ProviderConfig(
             base_url="http://fake-provider",
             timeout_seconds=2.0,

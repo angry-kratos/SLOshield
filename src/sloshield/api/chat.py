@@ -24,12 +24,7 @@ from sloshield.errors import (
     UnknownTenant,
 )
 from sloshield.models import JsonObject, NormalizedRequest, new_request_id
-from sloshield.pricing.estimator import (
-    cost_microusd,
-    estimate_input_tokens,
-    maximum_output_tokens,
-)
-from sloshield.usage import UsageCapturingStream
+from sloshield.pricing.estimator import estimate_input_tokens, maximum_output_tokens
 
 router = APIRouter()
 
@@ -91,16 +86,15 @@ async def _read_json_object(request: Request, maximum_bytes: int) -> object:
 
 def _estimate_cost_microusd(
     *,
+    model_name: str,
     input_tokens: int,
     maximum_output_tokens: int,
     services: AppServices,
 ) -> int:
-    provider = services.settings.provider
-    return cost_microusd(
+    return services.pricing.estimate(
+        model_name,
         input_tokens,
         maximum_output_tokens,
-        provider.input_microusd_per_million_tokens,
-        provider.output_microusd_per_million_tokens,
     )
 
 
@@ -161,6 +155,7 @@ def _normalize_request(
         estimated_input_tokens=input_tokens,
         maximum_output_tokens=bounded_output,
         estimated_cost_microusd=_estimate_cost_microusd(
+            model_name=ingress.model,
             input_tokens=input_tokens,
             maximum_output_tokens=bounded_output,
             services=services,
@@ -215,9 +210,8 @@ async def chat_completions(
             raise InternalInvariantViolation()
 
         async def relay() -> AsyncIterator[bytes]:
-            capture = UsageCapturingStream(upstream.chunks)
             try:
-                async for chunk in capture:
+                async for chunk in upstream.chunks:
                     yield chunk
             finally:
                 await upstream.close()

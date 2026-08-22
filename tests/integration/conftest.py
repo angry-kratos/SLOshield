@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import asyncio
+from pathlib import Path
 from collections.abc import AsyncIterator, Callable, Mapping
 from contextlib import asynccontextmanager
 
@@ -70,6 +71,7 @@ async def gateway_url(
 ) -> AsyncIterator[str]:
     settings = Settings(
         environment="test",
+        database_path=Path(":memory:"),
         provider=ProviderConfig(
             base_url=fake_provider_url,
             timeout_seconds=0.1,

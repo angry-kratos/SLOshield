@@ -7,6 +7,8 @@ from sloshield.backends.base import Backend
 from sloshield.admission.controller import AdmissionController
 from sloshield.config import Settings
 from sloshield.lifecycle import GatewayLifecycle
+from sloshield.ledger.service import BudgetLedger
+from sloshield.pricing.catalogue import PricingCatalogue
 from sloshield.quotas.manager import QuotaManager
 
 
@@ -20,6 +22,8 @@ class AppServices:
     admission: AdmissionController
     quotas: QuotaManager
     lifecycle: GatewayLifecycle
+    ledger: BudgetLedger
+    pricing: PricingCatalogue
     ready: bool = False
 
 

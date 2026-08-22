@@ -1,4 +1,5 @@
 import asyncio
+from pathlib import Path
 
 import httpx
 from fastapi import FastAPI
@@ -25,6 +26,7 @@ class GatedBackend:
 def settings(*, queue_size: int = 1, queue_wait: float = 1.0) -> Settings:
     return Settings(
         environment="test",
+        database_path=Path(":memory:"),
         max_concurrency=1,
         max_queue_size=queue_size,
         max_queue_wait_seconds=queue_wait,

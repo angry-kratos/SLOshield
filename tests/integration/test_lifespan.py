@@ -1,4 +1,5 @@
 from collections.abc import Callable
+from pathlib import Path
 
 import httpx
 import pytest
@@ -25,6 +26,7 @@ class TrackingAsyncClient(httpx.AsyncClient):
 def make_settings() -> Settings:
     return Settings(
         environment="test",
+        database_path=Path(":memory:"),
         provider=ProviderConfig(
             base_url="http://fake-provider",
             timeout_seconds=2.0,
