@@ -1,0 +1,35 @@
+{
+  "experiment": "tenant_isolation",
+  "commit": "b40462db9137435443b8615a668794e652638dc5",
+  "platform": "Windows-11-10.0.26200-SP0",
+  "python_version": "3.12.4",
+  "hypothesis": "the noisy tenant is capped without consuming normal quota",
+  "parameters": {
+    "url": "http://gateway/v1/chat/completions",
+    "requests": 40,
+    "concurrency": 10,
+    "tenants": [
+      "noisy",
+      "normal"
+    ],
+    "stream": false,
+    "prompt_characters": 64,
+    "maximum_output_tokens": 8,
+    "timeout_seconds": 120.0
+  },
+  "noisy": {
+    "status_counts": {
+      "200": 5,
+      "429": 15
+    },
+    "p95_latency_ms": 46.373
+  },
+  "normal": {
+    "status_counts": {
+      "200": 20
+    },
+    "p95_latency_ms": 54.884
+  },
+  "claim": "quota_isolation_not_scheduling_fairness",
+  "limitation": "FIFO service order can still let already-queued noisy work delay another tenant; starvation freedom is not claimed."
+}

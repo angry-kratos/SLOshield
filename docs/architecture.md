@@ -49,6 +49,8 @@ gateway controls or exactly reconciles the provider's invoice.
 | Dispatcher task | Grant order and lease creation | Application lifespan | Single mutation path for dispatch decisions |
 | Admission lease | One active-capacity unit | Granted request | Idempotent release on every exit path |
 | Ledger owner | One SQLite connection and command stream | Application lifespan | Serialized durable budget transitions |
+| Observability | Registry, bounded metrics, JSON logger | Application lifespan | Signals at ownership boundaries; no prompt labels/content |
+| Load generator | Bounded job queue and fixed workers | Experiment run | Large logical workloads do not create one task per request |
 | Request handler | Request context and acquired-resource stack | Request | Cleanup and response mapping |
 
 ## Normalized request path
@@ -113,3 +115,15 @@ workers, durable response replay, or exactly-once provider billing.
 - Redis or PostgreSQL: distributed coordination is outside the four-day proof.
 - A semaphore alone: it limits active calls but provides neither a bounded
   waiting queue nor explicit FIFO/deadline/cancellation state.
+
+## Operational evidence boundary
+
+Logs reconstruct one request using correlation metadata while omitting payloads
+and credentials. Metrics aggregate bounded dimensions; request and tenant IDs
+never become labels. Admission owns queue/active gauges. Durable budget gauges
+hydrate from SQLite after startup recovery.
+
+The experiments provide evidence for bounded admission, configured quota
+isolation, and gateway-internal reservation safety. They do not prove real-model
+performance, FIFO fairness, external billing correctness, or distributed
+coordination.

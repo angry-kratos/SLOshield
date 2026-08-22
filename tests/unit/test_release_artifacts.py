@@ -20,6 +20,7 @@ def test_compose_uses_fake_provider_and_persistent_ledger_volume() -> None:
     assert "gateway:" in compose
     assert "sloshield-data:/data" in compose
     assert "SLOSHIELD_DATABASE_PATH: /data/sloshield.db" in compose
+    assert "http://127.0.0.1:8080/readyz" in compose
     assert "--workers" in compose and '"1"' in compose
     assert "kubernetes" not in compose.lower()
 
@@ -34,3 +35,35 @@ def test_ci_runs_deterministic_tests_compile_and_image_build() -> None:
     assert "SLOSHIELD_RUN_LIVE_OPENAI" not in workflow
     assert "OPENAI_API_KEY" not in workflow
 
+
+def test_readme_is_runnable_evidence_backed_and_honest() -> None:
+    readme = (ROOT / "README.md").read_text(encoding="utf-8")
+
+    for required in (
+        "docker compose up --build",
+        "http://127.0.0.1:8080/readyz",
+        "experiments/uncontrolled_vs_bounded/results.json",
+        "experiments/tenant_isolation/results.json",
+        "experiments/budget_overspend/http_results.json",
+        "single-process",
+        "one Uvicorn worker",
+        "demo-level identity",
+        "docs/threat-model.md",
+        "docs/runbook.md",
+        "docs/benchmark-methodology.md",
+        "docs/roadmap.md",
+    ):
+        assert required in readme
+
+    assert "production-ready" not in readme.lower()
+    assert "prevents provider overspend" not in readme.lower()
+
+
+def test_post_alpha_scope_is_classified_explicitly() -> None:
+    roadmap = (ROOT / "docs/roadmap.md").read_text(encoding="utf-8")
+
+    statement = "Post-alpha extension. Not required for `v0.1.0-alpha`."
+    assert roadmap.count(statement) >= 3
+    assert "Kubernetes" in roadmap
+    assert "dashboard" in roadmap
+    assert "OpenTelemetry" in roadmap

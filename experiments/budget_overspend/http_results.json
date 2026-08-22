@@ -1,0 +1,23 @@
+{
+  "experiment": "budget_overspend_http",
+  "commit": "b40462db9137435443b8615a668794e652638dc5",
+  "platform": "Windows-11-10.0.26200-SP0",
+  "python_version": "3.12.4",
+  "hypothesis": "atomic HTTP reservations produce zero internal overshoot",
+  "attempts": 100,
+  "reservation_microusd": 3000,
+  "status_counts": {
+    "200": 3,
+    "402": 97
+  },
+  "duplicate_status": 409,
+  "totals": {
+    "limit_microusd": 10000,
+    "settled_microusd": 6750,
+    "reserved_microusd": 0
+  },
+  "maximum_internal_overshoot_microusd": 0,
+  "ending_active": 0,
+  "ending_queued": 0,
+  "limitation": "This proves gateway-internal accounting, not reconciliation with an external provider invoice."
+}

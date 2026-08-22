@@ -58,7 +58,7 @@ services:
         - CMD
         - python
         - -c
-        - "import urllib.request; urllib.request.urlopen('http://127.0.0.1:8080/ready')"
+        - "import urllib.request; urllib.request.urlopen('http://127.0.0.1:8080/readyz')"
       interval: 2s
       timeout: 2s
       retries: 20

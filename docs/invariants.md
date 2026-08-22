@@ -1,7 +1,8 @@
 # Invariant-to-test contract
 
-This document defines what must remain true. Day 1 through Day 3 transport,
-admission, quota, persistence, and budget rows have executable coverage.
+This document defines what must remain true. Day 1 through Day 4 transport,
+admission, quota, persistence, budget, observability, and evidence paths have
+executable coverage.
 
 ## Safety invariants
 
@@ -23,6 +24,10 @@ admission, quota, persistence, and budget rows have executable coverage.
 | INV-14 | Supported non-streaming input reaches the configured provider once and its response returns through the gateway | HTTP integration boundary | Handler accidentally returns a stub or dispatches twice | Existing `test_non_streaming_request_reaches_fake_provider_and_returns_response` |
 | INV-15 | Unsupported or unbounded request shapes are rejected before reservation/dispatch | Request normalization | Multimodal/tools/unknown pricing bypass estimator | `test_unsupported_shape_is_not_dispatched` |
 | INV-16 | SQLite connection has exactly one concurrency owner | Dedicated worker or shielded serialized executor | Coroutine cancellation while thread continues | `test_cancelled_database_operation_does_not_overlap_connection_use` |
+| INV-17 | Metric labels stay bounded and state gauges return to owned totals | App registry plus admission/ledger callbacks | Cancellation, expiry, or restart skips an update | `test_prometheus_labels_are_bounded_and_never_identify_requests_or_tenants` and `test_restart_hydrates_budget_gauges_from_durable_totals` |
+| INV-18 | Lifecycle logs correlate decisions without prompts or credentials | Narrow structured logger API | A raw request/header reaches logging | `test_request_emits_safe_events_and_updates_metrics` and `test_client_authorization_is_not_forwarded_and_upstream_is_configured` |
+| INV-19 | Load generation has fixed workers and counts every failed attempt | Bounded queue plus worker pool | One task per request exhausts memory or one transport error aborts the run | `test_load_generator_uses_fixed_worker_bound` and `test_load_generator_counts_transport_failures_and_tenant_results` |
+| INV-20 | Release container is non-root, one-worker, and uses durable ledger storage | Docker/Compose command and named volume | Multi-worker command or ephemeral database invalidates guarantees | `test_docker_image_is_non_root_and_explicitly_single_worker` plus Compose restart smoke |
 
 ## Liveness properties
 

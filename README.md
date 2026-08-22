@@ -1,127 +1,162 @@
 # SLOShield
 
-SLOShield is a single-process Python resource-governance gateway that protects
-local and hosted OpenAI-compatible inference backends with bounded admission,
-hierarchical quotas, cancellation-safe request lifecycles, and transactionally
-reserved internal budgets.
+SLOShield is a single-process Python resource-governance gateway for AI
+inference. It protects local and hosted OpenAI-compatible backends with bounded
+admission, provider-wide and tenant quotas, cancellation-safe streaming, and a
+transactional SQLite reservation/settlement ledger.
 
-## Status
+The alpha thesis is narrow: every supported request receives an explicit
+admit, bounded-queue, early-reject, cancellation-cleanup, and usage-settlement
+decision before scarce inference resources are allowed to drift out of control.
 
-SLOShield is being built chapter by chapter toward `v0.1.0-alpha`. Day 1
-transport, Day 2 admission/quotas, and Day 3 transactional budget accounting
-are implemented and covered by unit, real HTTP integration, persistence, and
-concurrency tests. Observability, the general load generator, containers, CI,
-and final release evidence remain Day 4 work.
+## Five-minute fake-provider demo
 
-Current proven request path:
+Requirements: Docker with Compose. No API key or paid provider is used.
 
-```text
-client -> bounded normalization -> atomic provider/tenant quota decision
-       -> atomic SQLite reservation -> bounded FIFO queue -> active lease
-       -> durable DISPATCHED marker -> local/hosted backend -> JSON/SSE usage
-       -> actual/conservative settlement -> cancellation-safe cleanup
+```powershell
+git clone https://github.com/angry-kratos/SLOshield.git
+cd SLOshield
+docker compose up --build --detach
+curl.exe http://127.0.0.1:8080/readyz
+python scripts/demo.py
 ```
 
-## Alpha thesis
+Expected readiness is `{"status":"ready"}`. The demo sends buffered and
+streaming requests through the gateway, closes a stream early, checks metrics,
+and prints the three saved experiment claims. Stop services without deleting
+the durable ledger volume:
 
-Every request receives an explicit decision: admit immediately, queue for a
-bounded time, reject early, cancel and clean up, or settle actual usage after
-completion. The gateway applies a common governance lifecycle while keeping
-provider-specific HTTP behavior behind backend adapters.
+```powershell
+docker compose down
+```
 
-## Required `v0.1.0-alpha` capabilities
+Use `docker compose down --volumes` only when intentionally deleting demo
+ledger data.
 
-- OpenAI-compatible chat-completions ingress.
-- A configurable fake provider and adapters for local OpenAI-compatible and
-  hosted OpenAI backends.
-- Normal JSON and SSE streaming proxying.
-- Client-cancellation propagation, upstream deadlines, and deliberate failure
-  classification.
-- A bounded FIFO queue, queue deadlines, and a fixed active-concurrency limit.
-- Provider-wide and per-tenant RPM and estimated-TPM limits.
-- Static tenant policy configuration.
-- A persistent SQLite ledger using integer monetary units.
-- Atomic, idempotent reservation, dispatch, settlement, release, restart
-  recovery, and honest overrun recording.
-- Structured lifecycle logs, bounded-label Prometheus metrics, a reproducible
-  load generator, and fault injection.
-- Unit, integration, concurrency, and experiment tests in CI.
-- Reproducible overload, tenant-isolation, and budget-overspend experiments.
-- Docker support, architecture and operations documentation, and an evidence-
-  backed `v0.1.0-alpha` tag.
+## Architecture and ownership
 
-## Consistency model
+```text
+client
+  -> bounded request normalization
+  -> atomic provider + tenant quota decision       (process memory)
+  -> atomic monetary reservation                   (SQLite)
+  -> bounded FIFO queue -> admission lease         (process memory)
+  -> durable DISPATCHED marker                     (SQLite)
+  -> configured local/OpenAI-compatible adapter
+  -> buffered JSON or cancellation-aware SSE
+  -> actual, conservative, or OVERRUN settlement   (SQLite)
+```
 
 SLOShield `v0.1.0-alpha` provides single-process scheduling and admission
 control. It runs exactly one Uvicorn worker because the queue, dispatcher,
-active-capacity counter, and token buckets have one in-memory owner. SQLite
-durably owns internal budget state.
+active counter, and token buckets have one process-local owner. SQLite budget
+state survives restart. Multiple workers or replicas require distributed
+coordination and are outside the alpha consistency model.
 
-Multiple gateway workers or replicas require distributed coordination and are
-outside the alpha consistency model.
+Read [architecture](docs/architecture.md), [request ownership](docs/request-lifecycle.md),
+[ledger semantics](docs/budget-ledger.md), and the [invariant map](docs/invariants.md).
 
-## Explicit non-goals
+## Implemented and tested
 
-The following are post-alpha extensions and are not required for
-`v0.1.0-alpha`:
+- OpenAI-compatible `/v1/chat/completions` ingress and fake provider.
+- Fake, local OpenAI-compatible, and hosted OpenAI backend profiles.
+- Buffered JSON and SSE relay, usage capture, timeout/error classification,
+  client cancellation, and upstream closure.
+- Bounded FIFO queue, queue deadlines, fixed concurrency, graceful draining,
+  and cancellation-versus-grant race handling.
+- Atomic provider-wide and per-tenant RPM/estimated-TPM decisions with bounded
+  `Retry-After`.
+- Integer micro-dollar SQLite budget reservation, idempotency conflict
+  detection, billable dispatch marker, release, settlement, restart recovery,
+  and honest `OVERRUN` records.
+- Safe JSON lifecycle logs and low-cardinality Prometheus metrics at `/metrics`.
+- Bounded load generator, deterministic fault injection, three saved
+  experiments, non-root Docker image, Compose demo, and CI.
 
-- Weighted or deficit-round-robin scheduling and starvation freedom.
-- Adaptive concurrency, circuit breakers, or automatic retry orchestration.
-- Dynamic model routing, semantic caching, or prompt rewriting.
-- Redis, PostgreSQL, distributed locks, distributed quotas, or multiple
-  gateway replicas.
-- Kubernetes, multi-cloud deployment, or microservices.
-- Production authentication, user registration, or customer billing.
-- A dashboard, agent framework, LangChain, or vector database.
-- OpenTelemetry collector infrastructure or multiple commercial providers.
+The deterministic suite currently contains 156 passing tests; three real
+provider smoke tests are skipped unless explicitly enabled. CI repeats the
+entire default suite and builds the image without provider credentials.
 
-## Evidence required before release
+## Measured evidence
 
-The alpha may be tagged only after:
+Results are versioned raw JSON, not screenshots. Timing and memory values are
+host-specific; safety bounds and terminal state are asserted by tests.
 
-- Unit, integration, and concurrency suites pass repeatedly.
-- Normal, streaming, cancellation, timeout, and provider-failure transport
-  paths pass real HTTP-level integration tests.
-- Stress tests finish with zero queued requests and zero active requests.
-- One hundred concurrent 3,000-micro-dollar attempts against a 10,000-micro-
-  dollar budget produce exactly three new reservations and no internal
-  overspend.
-- Docker and CI smoke tests pass.
-- All three experiments are reproducible and their saved results support the
-  README's claims.
-- Known limitations are explicit and no real secret is committed.
+| Experiment | Saved result | Observed result on recorded host | Defensible claim |
+|---|---|---|---|
+| Uncontrolled vs bounded | [`experiments/uncontrolled_vs_bounded/results.json`](experiments/uncontrolled_vs_bounded/results.json) | Uncontrolled: max 88 provider calls, 86 injected failures. Bounded: max 4 active/16 queued, 80 early rejections, zero provider failures, zero terminal leaks. | Bounded admission converts this simulated saturation into explicit rejection and caps concurrency/memory debt. It is not a model benchmark. |
+| Tenant isolation | [`experiments/tenant_isolation/results.json`](experiments/tenant_isolation/results.json) | Noisy: 5 admitted/15 typed 429. Normal: 20 admitted/0 rejected. | Static quotas isolate configured rates. FIFO is not scheduling fairness or starvation freedom. |
+| Budget overspend | [`experiments/budget_overspend/http_results.json`](experiments/budget_overspend/http_results.json) | 100 simultaneous HTTP attempts: 3 admitted, 97 budget-rejected, 6,750 micro-USD settled, zero reserved/active/queued, maximum internal overshoot 0. | Atomic gateway-internal reservations prevent concurrent estimate overshoot. This does not control the provider invoice. |
 
-## Current test and experiment commands
+Reproduce:
 
 ```powershell
-.\.venv\Scripts\python.exe -m pytest -q tests/unit tests/integration tests/concurrency
-.\.venv\Scripts\python.exe experiments/day2_overload/run.py
-.\.venv\Scripts\python.exe experiments/budget_overspend/run.py
+python -m experiments.uncontrolled_vs_bounded.run
+python -m experiments.tenant_isolation.run
+python -m experiments.budget_overspend.http_run
 ```
 
-Saved evidence lives in `experiments/day2_overload/results.md` and
-`experiments/budget_overspend/results.md`. The overload result is a scheduler
-simulation, not a real-model benchmark.
+Method and confounders are documented in
+[docs/benchmark-methodology.md](docs/benchmark-methodology.md).
 
-## Day 3 accounting claim
+## Native development
 
-One hundred simultaneous 3,000-micro-dollar reservations against a
-10,000-micro-dollar budget create exactly three reservations, reject 97, and
-finish the reservation race at `spent=0`, `reserved=9,000`, with zero internal
-reservation overshoot. Actual usage above an estimate is stored as `OVERRUN`;
-it is never clamped.
+Python 3.12 or newer is required.
 
-Idempotency provides at-most-once gateway dispatch. Matching retries do not
-reserve or dispatch twice, but the alpha does not persist provider responses
-for replay and therefore does not claim exactly-once provider effects.
+```powershell
+py -3.12 -m venv .venv
+.\.venv\Scripts\python.exe -m pip install -e ".[dev]"
+.\.venv\Scripts\python.exe -m pytest -q
+.\.venv\Scripts\python.exe -m compileall -q src fake_provider loadgen experiments
+```
 
-## Trust boundary
+Copy `.env.example` to an untracked `.env` only for local configuration. Prices
+and limits are operator-supplied examples, never universal provider facts.
+
+## Trust boundary and security limitations
 
 ```text
-client -> SLOShield -> configured upstream provider
+untrusted client -> SLOShield -> operator-configured upstream provider
 ```
 
-SLOShield necessarily sees proxied payloads and request metadata. Prompts are
-redacted from logs by default, secrets remain outside source control, and the
-alpha's tenant header is demo-level identity rather than production
-authentication.
+SLOShield sees proxied prompts and responses. It limits body size, restricts the
+supported request shape, never accepts a client-selected upstream, does not
+forward client authorization, omits prompts/secrets from lifecycle logs, and
+avoids request/tenant identifiers in metric labels.
+
+The `x-tenant-id` header is demo-level identity, not authentication. The alpha
+does not provide TLS termination, production authentication/authorization,
+secret-manager integration, distributed denial-of-service protection, or
+provider invoice reconciliation. Network placement and provider URL remain
+operator trust decisions. See [docs/threat-model.md](docs/threat-model.md) and
+[docs/runbook.md](docs/runbook.md).
+
+## Failure and idempotency semantics
+
+The [failure table](docs/failure-semantics.md) maps each trigger to HTTP
+behavior, retryability, ledger action, lease action, and observable signal.
+After streaming headers are committed, a later failure terminates the stream;
+it cannot manufacture a replacement JSON status.
+
+Idempotency gives at-most-once gateway dispatch for one key/fingerprint.
+Matching duplicates are not redispatched, but the alpha does not persist the
+provider response for replay and cannot promise exactly-once external effects.
+
+## Scope and roadmap
+
+No distributed scheduler, multiple gateway replicas, Kubernetes, dashboard,
+production auth, Redis/PostgreSQL, adaptive concurrency, DRR, or OpenTelemetry
+collector is implemented in this release. These are separated in
+[docs/roadmap.md](docs/roadmap.md).
+
+Operational procedures live in [docs/runbook.md](docs/runbook.md). The release
+is an evidence-backed engineering alpha, not a claim of real-customer readiness.
+
+## Resume wording after the release tag
+
+> Built SLOShield, a Python inference resource-governance gateway for local and
+> hosted OpenAI-compatible backends, with streaming cancellation, bounded
+> admission control, hierarchical RPM/TPM quotas, and an idempotent SQLite
+> reservation-settlement ledger. Proved zero internal budget overspend under
+> concurrent load and evaluated overload behavior using reproducible
+> multi-tenant fault-injection experiments.
