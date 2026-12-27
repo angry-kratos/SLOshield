@@ -28,8 +28,8 @@ def _upstream_url(provider: ProviderConfig) -> str:
 class OpenAICompatibleBackend:
     """HTTP mechanics for one configured OpenAI-compatible provider.
 
-    The caller owns the injected client. Application lifespan will create and
-    close it in Chapter 10; this adapter owns only per-response resources.
+    The application lifespan creates and closes the injected client; this
+    adapter owns only per-response resources.
     """
 
     def __init__(

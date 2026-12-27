@@ -38,7 +38,7 @@ class ChatMessage(BaseModel):
 
 
 class ChatRequest(BaseModel):
-    """Cost-bounded request subset supported by the Day 1 transport."""
+    """Cost-bounded request subset the gateway accepts."""
 
     model_config = ConfigDict(extra="forbid")
 
