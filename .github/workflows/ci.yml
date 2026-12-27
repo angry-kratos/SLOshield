@@ -18,8 +18,9 @@ jobs:
           python-version: "3.12"
           cache: pip
       - run: python -m pip install --upgrade pip
-      - run: python -m pip install -e ".[dev]"
+      - run: python -m pip install -e ".[dev]" -c constraints.txt
       - run: python -m pip check
       - run: python -m compileall -q src fake_provider loadgen experiments
       - run: python -m pytest -q
+      - run: python -m experiments.reproduce
       - run: docker build --tag sloshield-ci .
