@@ -113,17 +113,17 @@ def main() -> None:
         (ROOT / "experiments/budget_overspend/http_results.json").read_text()
     )
     print(
-        "5. overload proof: "
+        "5. saved overload result: "
         f"bounded max active={overload['bounded']['maximum_provider_active']}, "
         f"provider failures={overload['bounded']['provider_failed']}"
     )
     print(
-        "6. quota isolation proof: "
+        "6. saved quota isolation result: "
         f"noisy={tenant['noisy']['status_counts']}, "
         f"normal={tenant['normal']['status_counts']}"
     )
     print(
-        "7. budget proof: "
+        "7. saved budget result: "
         f"statuses={budget['status_counts']}, "
         f"max internal overshoot={budget['maximum_internal_overshoot_microusd']}"
     )

@@ -1,4 +1,6 @@
 import asyncio
+import sqlite3
+import threading
 from collections.abc import AsyncIterator
 from datetime import UTC, datetime
 from pathlib import Path
@@ -269,4 +271,48 @@ async def test_queue_full_releases_undispatched_budget(tmp_path: Path) -> None:
         await first.close()
         await admission.close()
         assert await ledger.totals("tenant-a") == (10_000, 1_000, 0)
+        await ledger.close()
+
+
+async def test_cancelled_duplicate_does_not_release_the_original_reservation(
+    tmp_path: Path,
+) -> None:
+    lifecycle, admission, backend, ledger = await build_lifecycle(
+        tmp_path / "cancelled-duplicate.db"
+    )
+    blocker_started = threading.Event()
+    unblock = threading.Event()
+
+    def block_owner(connection: sqlite3.Connection) -> None:
+        blocker_started.set()
+        assert unblock.wait(2)
+
+    active = await lifecycle.send(request("active", stream=True))
+    original = asyncio.create_task(lifecycle.send(request("same", stream=False)))
+    try:
+        async with asyncio.timeout(1):
+            while admission.queued != 1:
+                await asyncio.sleep(0)
+
+        # Hold the ledger thread so the duplicate is cancelled mid-reserve.
+        blocker = asyncio.create_task(ledger._worker.execute(block_owner))
+        assert await asyncio.to_thread(blocker_started.wait, 1)
+        duplicate = asyncio.create_task(lifecycle.send(request("same", stream=False)))
+        await asyncio.sleep(0.01)
+        duplicate.cancel()
+        unblock.set()
+        await blocker
+        with pytest.raises(asyncio.CancelledError):
+            await duplicate
+
+        assert (await ledger.get("same")).status is ReservationStatus.RESERVED
+        await active.close()
+        assert (await original).status_code == 200
+        assert backend.calls == ["active", "same"]
+    finally:
+        unblock.set()
+        await active.close()
+        original.cancel()
+        await asyncio.gather(original, return_exceptions=True)
+        await admission.close()
         await ledger.close()

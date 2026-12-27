@@ -28,8 +28,8 @@ def _upstream_url(provider: ProviderConfig) -> str:
 class OpenAICompatibleBackend:
     """HTTP mechanics for one configured OpenAI-compatible provider.
 
-    The caller owns the injected client. Application lifespan will create and
-    close it in Chapter 10; this adapter owns only per-response resources.
+    The application lifespan creates and closes the injected client; this
+    adapter owns only per-response resources.
     """
 
     def __init__(
@@ -101,7 +101,7 @@ class OpenAICompatibleBackend:
     @staticmethod
     async def _translate_chunks(response: httpx.Response) -> AsyncIterator[bytes]:
         try:
-            async for chunk in response.aiter_raw():
+            async for chunk in response.aiter_bytes():
                 yield chunk
         except httpx.TimeoutException as error:
             raise UpstreamTimeout() from error

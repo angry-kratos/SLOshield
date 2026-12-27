@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import asyncio
 import json
 from datetime import UTC, datetime
 from time import monotonic
@@ -37,7 +38,7 @@ class ChatMessage(BaseModel):
 
 
 class ChatRequest(BaseModel):
-    """Cost-bounded request subset supported by the Day 1 transport."""
+    """Cost-bounded request subset the gateway accepts."""
 
     model_config = ConfigDict(extra="forbid")
 
@@ -184,6 +185,48 @@ async def _raise_for_upstream_error(upstream: UpstreamResponse) -> None:
         await upstream.close()
 
 
+async def _wait_for_disconnect(request: Request) -> None:
+    while (await request.receive())["type"] != "http.disconnect":
+        pass
+
+
+async def _send_while_connected(
+    request: Request,
+    normalized: NormalizedRequest,
+    services: AppServices,
+) -> UpstreamResponse | None:
+    """Run the lifecycle, cancelling it if the client leaves; None if it left.
+
+    An ASGI server does not cancel the handler on disconnect, it only delivers
+    ``http.disconnect``. Without this watcher an abandoned request would keep its
+    queue slot and still be dispatched. Once a stream has started,
+    ``StreamingResponse`` watches for the disconnect instead.
+    """
+
+    work = asyncio.create_task(
+        services.lifecycle.send(normalized), name="gateway-lifecycle"
+    )
+    watcher = asyncio.create_task(
+        _wait_for_disconnect(request), name="client-disconnect-watcher"
+    )
+    delivered = False
+    try:
+        await asyncio.wait({work, watcher}, return_when=asyncio.FIRST_COMPLETED)
+        if work.done():
+            upstream = work.result()
+            delivered = True
+            return upstream
+        watcher.result()
+        return None
+    finally:
+        watcher.cancel()
+        if not delivered:
+            work.cancel()
+            outcome, _ = await asyncio.gather(work, watcher, return_exceptions=True)
+            if isinstance(outcome, UpstreamResponse):
+                await outcome.close()
+
+
 @router.post("/v1/chat/completions")
 async def chat_completions(
     request: Request,
@@ -215,7 +258,10 @@ async def chat_completions(
     )
     normalized = _normalize_request(body, request, services, request_id)
     request.state.lifecycle_started = True
-    upstream = await services.lifecycle.send(normalized)
+    upstream = await _send_while_connected(request, normalized, services)
+    if upstream is None:
+        # Nobody is left to read this; 499 is the conventional access-log status.
+        return Response(status_code=499)
     await _raise_for_upstream_error(upstream)
 
     response_headers = {**upstream.headers, "x-request-id": normalized.request_id}

@@ -8,7 +8,6 @@
 *.db
 *.db-shm
 *.db-wal
-SLOShield_Python_4_Day_Build_Book.pdf
 tests
 docs
 experiments

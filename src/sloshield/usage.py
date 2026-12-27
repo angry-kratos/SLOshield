@@ -1,10 +1,13 @@
 from __future__ import annotations
 
 import json
+import re
 from collections.abc import AsyncIterator
 from dataclasses import dataclass, field
 
 from sloshield.models import Usage
+
+_EVENT_BOUNDARY = re.compile(rb"\r\n\r\n|\n\n")
 
 
 def usage_from_json(body: bytes) -> Usage | None:
@@ -52,8 +55,8 @@ class UsageCapturingStream:
 
     def _inspect(self, chunk: bytes) -> None:
         self._buffer += chunk
-        while b"\n\n" in self._buffer:
-            event, self._buffer = self._buffer.split(b"\n\n", 1)
+        *events, self._buffer = _EVENT_BOUNDARY.split(self._buffer)
+        for event in events:
             for line in event.splitlines():
                 if not line.startswith(b"data:"):
                     continue

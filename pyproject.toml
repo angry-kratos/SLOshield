@@ -7,6 +7,7 @@ name = "sloshield"
 version = "0.1.0a0"
 description = "Single-process resource-governance gateway for AI inference"
 readme = "README.md"
+license = "MIT"
 requires-python = ">=3.12"
 dependencies = [
     "fastapi>=0.115,<1",

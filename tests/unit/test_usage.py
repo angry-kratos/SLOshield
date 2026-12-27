@@ -47,3 +47,18 @@ async def test_malformed_sse_is_relayed_without_crashing_capture() -> None:
         b"data: {malformed-json}\n\ndata: [DONE]\n\n"
     )
     assert capture.usage is None
+
+
+async def test_usage_is_captured_from_crlf_framed_events() -> None:
+    source = chunks(
+        b'data: {"choices":[{"delta":{"content":"hello"}}]}\r\n\r',
+        b'\ndata: {"choices":[],"usage":{"prompt_tokens":2,',
+        b'"completion_tokens":3}}\r\n\r\ndata: [DONE]\r\n\r\n',
+    )
+    capture = UsageCapturingStream(source)
+
+    relayed = b"".join([piece async for piece in capture])
+
+    assert relayed.count(b"\r\n\r\n") == 3
+    assert capture.usage is not None
+    assert (capture.usage.input_tokens, capture.usage.output_tokens) == (2, 3)

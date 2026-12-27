@@ -6,6 +6,7 @@ from collections.abc import Callable
 
 from sloshield.admission.controller import AdmissionController
 from sloshield.backends.base import Backend, UpstreamResponse
+from sloshield.cancellation import run_to_completion
 from sloshield.errors import DuplicateRequest, SLOShieldError
 from sloshield.ledger.models import Reservation, ReservationStatus
 from sloshield.ledger.service import BudgetLedger
@@ -93,19 +94,23 @@ class GatewayLifecycle:
             tenant_id=request.tenant_id,
             backend=request.backend_name,
         )
-        try:
-            reservation = await self._ledger.reserve(
+        reserve = asyncio.ensure_future(
+            self._ledger.reserve(
                 request.idempotency_key,
                 request.tenant_id,
                 request.fingerprint,
                 request.estimated_cost_microusd,
             )
+        )
+        try:
+            reservation = await run_to_completion(reserve)
         except asyncio.CancelledError:
-            await self._ledger.release_matching_reserved(
-                request.idempotency_key,
-                request.tenant_id,
-                request.fingerprint,
-            )
+            # Only undo a hold this request created; a cancelled duplicate must
+            # not release the budget of the original request.
+            if not reserve.cancelled() and reserve.result().created:
+                await run_to_completion(
+                    self._ledger.release(request.idempotency_key)
+                )
             raise
         if not reservation.created:
             raise DuplicateRequest()
@@ -132,10 +137,14 @@ class GatewayLifecycle:
                 timeout_seconds=timeout_seconds,
             )
         except BaseException:
-            released = await self._ledger.release(request.idempotency_key)
-            self._metrics.reserved_budget_microusd.dec(
-                released.reserved_microusd
-            )
+
+            async def release_reservation() -> None:
+                released = await self._ledger.release(request.idempotency_key)
+                self._metrics.reserved_budget_microusd.dec(
+                    released.reserved_microusd
+                )
+
+            await run_to_completion(release_reservation())
             raise
         queue_wait = loop.time() - queue_started
         self._metrics.queue_wait_seconds.observe(queue_wait)
@@ -152,7 +161,7 @@ class GatewayLifecycle:
             await self._ledger.mark_dispatched(request.idempotency_key)
         except BaseException:
             try:
-                await self._resolve_failed_dispatch(request)
+                await run_to_completion(self._resolve_failed_dispatch(request))
             finally:
                 await lease.release()
             raise
@@ -171,10 +180,7 @@ class GatewayLifecycle:
             )
         except BaseException:
             try:
-                settled_reservation = await self._ledger.settle_conservatively(
-                    request.idempotency_key
-                )
-                self._record_settlement(request, settled_reservation, None)
+                await run_to_completion(self._settle_and_record(request, None))
             finally:
                 await lease.release()
             raise
@@ -182,12 +188,7 @@ class GatewayLifecycle:
         if not upstream.streaming:
             try:
                 usage = usage_from_json(upstream.body or b"")
-                settled_reservation = await self._settle(
-                    request.idempotency_key,
-                    request.model_name,
-                    usage,
-                )
-                self._record_settlement(request, settled_reservation, usage)
+                await run_to_completion(self._settle_and_record(request, usage))
             finally:
                 await lease.release()
             self._record_provider_status(upstream.status_code)
@@ -219,12 +220,7 @@ class GatewayLifecycle:
             async with settlement_lock:
                 if settled:
                     return
-                reservation = await self._settle(
-                    request.idempotency_key,
-                    request.model_name,
-                    capture.usage,
-                )
-                self._record_settlement(request, reservation, capture.usage)
+                await self._settle_and_record(request, capture.usage)
                 settled = True
 
         async def record_terminal(
@@ -276,6 +272,12 @@ class GatewayLifecycle:
                     status_code=upstream.status_code,
                 )
 
+        async def finish_stream(outcome: str, reason: str | None) -> None:
+            await settle_once()
+            duration = loop.time() - stream_started
+            self._metrics.stream_duration_seconds.observe(duration)
+            await record_terminal(outcome, duration, reason)
+
         async def governed_chunks():
             nonlocal first_chunk_seen
             outcome = (
@@ -305,10 +307,7 @@ class GatewayLifecycle:
                 reason = "partial_stream_failure"
                 raise
             finally:
-                await settle_once()
-                duration = loop.time() - stream_started
-                self._metrics.stream_duration_seconds.observe(duration)
-                await record_terminal(outcome, duration, reason)
+                await run_to_completion(finish_stream(outcome, reason))
 
         async def close_owned_resources() -> None:
             try:
@@ -330,21 +329,24 @@ class GatewayLifecycle:
             status_code=upstream.status_code,
             headers=upstream.headers,
             chunks=governed_chunks(),
-            close_callback=close_owned_resources,
+            close_callback=lambda: run_to_completion(close_owned_resources()),
         )
 
-    async def _settle(
+    async def _settle_and_record(
         self,
-        idempotency_key: str,
-        model_name: str,
+        request: NormalizedRequest,
         usage: Usage | None,
-    ) -> Reservation:
+    ) -> None:
         if usage is None:
-            return await self._ledger.settle_conservatively(idempotency_key)
-        return await self._ledger.settle(
-            idempotency_key,
-            self._actual_cost(model_name, usage),
-        )
+            reservation = await self._ledger.settle_conservatively(
+                request.idempotency_key
+            )
+        else:
+            reservation = await self._ledger.settle(
+                request.idempotency_key,
+                self._actual_cost(request.model_name, usage),
+            )
+        self._record_settlement(request, reservation, usage)
 
     def _record_settlement(
         self,

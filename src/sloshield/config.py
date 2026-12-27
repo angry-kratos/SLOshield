@@ -61,7 +61,7 @@ class TenantPolicy(BaseModel):
 
 
 class Settings(BaseSettings):
-    """Validated process configuration loaded once by the future app lifespan."""
+    """Validated process configuration loaded once at startup."""
 
     model_config = SettingsConfigDict(
         env_prefix="SLOSHIELD_",
