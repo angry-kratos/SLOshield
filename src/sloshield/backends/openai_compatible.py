@@ -101,7 +101,7 @@ class OpenAICompatibleBackend:
     @staticmethod
     async def _translate_chunks(response: httpx.Response) -> AsyncIterator[bytes]:
         try:
-            async for chunk in response.aiter_raw():
+            async for chunk in response.aiter_bytes():
                 yield chunk
         except httpx.TimeoutException as error:
             raise UpstreamTimeout() from error

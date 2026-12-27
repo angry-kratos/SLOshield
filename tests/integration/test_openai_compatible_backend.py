@@ -1,3 +1,4 @@
+import gzip
 import json
 from collections.abc import AsyncIterator
 from dataclasses import replace
@@ -193,3 +194,25 @@ async def test_transport_failures_are_mapped_without_generic_500(
 
         with pytest.raises(domain_error):
             await backend.send(normalized_request())
+
+
+async def test_compressed_stream_is_decoded_before_relay() -> None:
+    plain = b'data: {"usage":{"prompt_tokens":2,"completion_tokens":3}}\n\n'
+
+    async def handler(request: httpx.Request) -> httpx.Response:
+        return httpx.Response(
+            200,
+            headers={"content-type": "text/event-stream", "content-encoding": "gzip"},
+            stream=TrackingStream([gzip.compress(plain)]),
+            request=request,
+        )
+
+    async with httpx.AsyncClient(transport=httpx.MockTransport(handler)) as client:
+        backend = OpenAICompatibleBackend(client, provider_config())
+        response = await backend.send(normalized_request(stream=True))
+        assert response.chunks is not None
+        relayed = b"".join([chunk async for chunk in response.chunks])
+        await response.close()
+
+    assert "content-encoding" not in response.headers
+    assert relayed == plain
