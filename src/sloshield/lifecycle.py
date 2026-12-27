@@ -94,19 +94,23 @@ class GatewayLifecycle:
             tenant_id=request.tenant_id,
             backend=request.backend_name,
         )
-        try:
-            reservation = await self._ledger.reserve(
+        reserve = asyncio.ensure_future(
+            self._ledger.reserve(
                 request.idempotency_key,
                 request.tenant_id,
                 request.fingerprint,
                 request.estimated_cost_microusd,
             )
+        )
+        try:
+            reservation = await run_to_completion(reserve)
         except asyncio.CancelledError:
-            await self._ledger.release_matching_reserved(
-                request.idempotency_key,
-                request.tenant_id,
-                request.fingerprint,
-            )
+            # Only undo a hold this request created; a cancelled duplicate must
+            # not release the budget of the original request.
+            if not reserve.cancelled() and reserve.result().created:
+                await run_to_completion(
+                    self._ledger.release(request.idempotency_key)
+                )
             raise
         if not reservation.created:
             raise DuplicateRequest()

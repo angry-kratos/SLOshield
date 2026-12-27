@@ -262,52 +262,6 @@ class BudgetLedger:
 
         return await self._worker.execute(release_transaction)
 
-    async def release_matching_reserved(
-        self,
-        idempotency_key: str,
-        tenant_id: str,
-        fingerprint: str,
-    ) -> Reservation | None:
-        """Compensate cancellation after an uncertain reserve completion."""
-
-        def release_if_owned(
-            connection: sqlite3.Connection,
-        ) -> Reservation | None:
-            with _immediate_transaction(connection):
-                row = connection.execute(
-                    "SELECT * FROM reservations WHERE idempotency_key=?",
-                    (idempotency_key,),
-                ).fetchone()
-                if row is None:
-                    return None
-                if (
-                    str(row["tenant_id"]) != tenant_id
-                    or str(row["fingerprint"]) != fingerprint
-                ):
-                    return None
-                status = ReservationStatus(str(row["status"]))
-                if status is not ReservationStatus.RESERVED:
-                    return _reservation_from_row(row)
-                now = _now()
-                connection.execute(
-                    """
-                    UPDATE budgets
-                    SET reserved_microusd=reserved_microusd-?, updated_at=?
-                    WHERE tenant_id=?
-                    """,
-                    (int(row["reserved_microusd"]), now, tenant_id),
-                )
-                connection.execute(
-                    """
-                    UPDATE reservations SET status='released', updated_at=?
-                    WHERE idempotency_key=?
-                    """,
-                    (now, idempotency_key),
-                )
-                return self._read_reservation(connection, idempotency_key)
-
-        return await self._worker.execute(release_if_owned)
-
     async def settle(
         self,
         idempotency_key: str,
