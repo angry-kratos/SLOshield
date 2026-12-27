@@ -1,3 +1,4 @@
+import re
 from pathlib import Path
 
 
@@ -75,3 +76,19 @@ def test_demo_waits_for_compose_readiness_before_sending_work() -> None:
     assert "wait_until_ready" in demo
     assert "time.monotonic() + timeout_seconds" in demo
     assert "RemoteDisconnected" in demo
+
+
+def test_every_test_named_in_the_docs_exists() -> None:
+    defined = {
+        name
+        for path in (ROOT / "tests").rglob("test_*.py")
+        for name in re.findall(r"def (test_\w+)", path.read_text(encoding="utf-8"))
+    }
+    files = {path.stem for path in (ROOT / "tests").rglob("test_*.py")}
+    named = {
+        name
+        for path in (ROOT / "docs").glob("*.md")
+        for name in re.findall(r"\btest_\w+", path.read_text(encoding="utf-8"))
+    }
+
+    assert named - defined - files == set()

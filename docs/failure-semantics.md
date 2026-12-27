@@ -71,6 +71,8 @@ a post-alpha extension and is not required for `v0.1.0-alpha`.
   malformed SSE behavior.
 - `tests/integration/test_day2_admission_route.py` proves queue full, deadline,
   and queued cancellation cleanup at the HTTP boundary.
+- `tests/integration/test_live_client_disconnect.py` drops real client sockets
+  while a request is queued and while it streams, through Uvicorn.
 - `tests/integration/test_day3_budget_route.py` proves budget exhaustion,
   idempotency behavior, conservative settlement, and honest overruns.
 - `tests/concurrency/test_admission.py` and
